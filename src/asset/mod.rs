@@ -257,29 +257,34 @@ impl Asset {
 
         if controller.settings().erase_brush && controller.brush_dragging() {
             let (origin, direction) = controller.brush_ray();
-            let extent = controller.camera().extent();
-            let radius = controller.settings().brush_radius
-                * 2.0
-                * extent
-                / controller.settings().height.max(1) as f32;
+            let settings = controller.settings();
+            let radius = settings.brush_radius;
+            let sensitivity = settings.brush_sensitivity;
 
             // TODO: PROTOTYPE — CPU voxel traversal and CPU->GPU write_texture.
             // Replace this block with a WGSL compute dispatch operating on a
             // dedicated resection mask texture. Keep the uploaded clinical data
             // and tumour segmentation immutable.
-            let mask_index = controller.settings().erase_mask;
-            if let Some(mask) = self.masks.get_mut(mask_index) {
-                if mask.settings().name != "None" {
-                    if let Some(hit) = mask.ray_hit(origin, direction) {
-                        mask.erase_sphere(
-                            gpu,
-                            hit,
-                            radius,
-                            controller.brush_drag_started(),
-                        );
-                        self.changed = true;
+            if let Some(mask_index) = controller.volumes().erase_mask_index(&self.volumes) {
+                if let Some(mask) = self.masks.get_mut(mask_index) {
+                    if mask.settings().name != "None" {
+                        if let Some(hit) = mask.ray_hit(origin, direction) {
+                            self.changed |= mask.erase_sphere(
+                                gpu,
+                                hit,
+                                radius,
+                                sensitivity,
+                                controller.brush_drag_started(),
+                            );
+                        }
                     }
                 }
+            }
+        }
+
+        if !controller.settings().erase_brush || !controller.brush_dragging() {
+            for mask in &mut self.masks {
+                mask.finish_stroke();
             }
         }
 
