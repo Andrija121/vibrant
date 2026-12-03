@@ -404,24 +404,10 @@ impl Controller {
 
         //new code
         if self.mask_widget.take_create_requested() {
-            let mut index = 1;
-
-            let name = loop {
-                let candidate = format!("Empty mask {index}");
-
-                if !asset
-                    .masks
-                    .iter()
-                    .any(|mask| mask.settings().name == candidate)
-                {
-                    break candidate;
-                }
-
-                index += 1;
-            };
-
-            asset.create_empty_mask(gpu, name);
+            let target_volume = self.volumes_widget.active_volume_index(&asset.volumes);
+            asset.create_empty_mask(gpu, target_volume);
         }
+
 
         let viewport = CentralPanel::no_frame().show(ui, |ui| {
             if asset.volumes.is_empty() && asset.line.is_none() && !FileStage::loading() {
