@@ -288,7 +288,7 @@ impl VolumeMaskBuffer {
         };
 
         let voxel_size = UVec3::new(size.width, size.height, size.depth_or_array_layers);
-        Self::from_texture_settings(texture, settings, voxel_size, transform, data)
+        Self::from_texture_settings(gpu, texture, settings, voxel_size, transform, data)
     }
 
     /// Finds the first mask voxel intersected by a world-space ray.
