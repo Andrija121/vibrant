@@ -1,9 +1,15 @@
 use std::any::type_name;
 
-use bytemuck::{bytes_of, checked::cast_slice};
+
+use bytemuck::{bytes_of, checked::cast_slice, Pod, Zeroable};
 use glam::{Mat4, UVec3, Vec3};
 use half::f16;
-use wgpu::{util::DeviceExt, wgt::TextureDataOrder, *};
+use wgpu::{
+    util::{BufferInitDescriptor, DeviceExt},
+    wgt::TextureDataOrder,
+    *,
+};
+
 
 use crate::{file::VolumeFile, gpu::Gpu};
 
@@ -40,6 +46,28 @@ pub struct VolumeMaskSettings {
     pub width: f32,
 }
 
+impl VolumeMaskSettings {
+    fn to_buffer(&self) -> VolumeMaskSettingsBuffer {
+        VolumeMaskSettingsBuffer {
+            visible: self.visible as u32,
+            invert: self.inverted as u32,
+            sdf: self.sdf as u32,
+            offset: self.offset,
+            width: self.width,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub struct VolumeMaskSettingsBuffer {
+    visible: u32,
+    invert: u32,
+    sdf: u32,
+    offset: f32,
+    width: f32,
+}
+
 pub struct VolumeMaskBuffer {
     texture: Texture,
     view: TextureView,
@@ -54,6 +82,9 @@ pub struct VolumeMaskBuffer {
     undo: Vec<Vec<f16>>,
     undo_requested: bool,
     settings: VolumeMaskSettings,
+    settings_buffer: Buffer,
+
+    binding: BindGroup,
 }
 
 impl VolumeMaskBuffer {
@@ -93,6 +124,7 @@ impl VolumeMaskBuffer {
         };
 
         Self::from_texture_settings(
+            gpu,
             texture,
             settings,
             file.size(),
@@ -102,16 +134,93 @@ impl VolumeMaskBuffer {
     }
    
 
+    // New function
+    // creating empty mask
+    pub fn empty(gpu: &Gpu, size: Extent3d, name: String) -> Self {
+        let label = Some(type_name::<Self>());
+
+        let voxel_count =
+            size.width as usize * size.height as usize * size.depth_or_array_layers as usize;
+        let data = vec![f16::from_f32(1.0); voxel_count];
+        let voxel_size = UVec3::new(size.width, size.height, size.depth_or_array_layers);
+
+        let texture = gpu.device().create_texture_with_data(
+            gpu.queue(),
+            &TextureDescriptor {
+                label,
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D3,
+                format: TextureFormat::R16Float,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+            TextureDataOrder::LayerMajor,
+            cast_slice(&data),
+        );
+
+        let settings = VolumeMaskSettings {
+            name,
+            visible: true,
+            offset: 0.0,
+            width: 0.02,
+            inverted: false,
+            sdf: false,
+        };
+
+        Self::from_texture_settings(gpu, texture, settings, voxel_size, Mat4::IDENTITY, data)
+    }
+
     pub fn size(&self) -> Extent3d {
         self.texture.size()
     }
 
-    pub fn view(&self) -> &TextureView {
-        &self.view
+    pub fn binding(&self) -> &BindGroup {
+        &self.binding
     }
 
     pub fn settings_mut(&mut self) -> &mut VolumeMaskSettings {
         &mut self.settings
+    }
+
+    pub fn update_settings(&self, gpu: &Gpu) {
+        gpu.queue().write_buffer(
+            &self.settings_buffer,
+            0,
+            bytes_of(&self.settings.to_buffer()),
+        );
+    }
+
+    pub fn layout(gpu: &Gpu) -> BindGroupLayout {
+        let visibility = ShaderStages::FRAGMENT | ShaderStages::COMPUTE;
+
+        gpu.device()
+            .create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some(type_name::<Self>()),
+                entries: &[
+                    BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility,
+                        ty: BindingType::Texture {
+                            sample_type: TextureSampleType::Float { filterable: true },
+                            view_dimension: TextureViewDimension::D3,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility,
+                        ty: BindingType::Buffer {
+                            ty: BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                ],
+            })
     }
 
     pub fn settings(&self) -> &VolumeMaskSettings {
@@ -367,17 +476,41 @@ impl VolumeMaskBuffer {
 
         let size = UVec3::new(1, 1, 1);
         let data = vec![f16::from_f32(1.0)];
-        Self::from_texture_settings(texture, settings, size, Mat4::IDENTITY, data)
+        Self::from_texture_settings(gpu, texture, settings, size, Mat4::IDENTITY, data)
     }
 
     fn from_texture_settings(
+        gpu: &Gpu,
         texture: Texture,
         settings: VolumeMaskSettings,
         size: UVec3,
         transform: Mat4,
         data: Vec<f16>,
     ) -> Self {
+        let label = Some(type_name::<Self>());
+
+        let settings_buffer = gpu.device().create_buffer_init(&BufferInitDescriptor {
+            label,
+            contents: bytes_of(&settings.to_buffer()),
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
+        });
+
         let view = texture.create_view(&TextureViewDescriptor::default());
+
+        let binding = gpu.device().create_bind_group(&BindGroupDescriptor {
+            label,
+            layout: &Self::layout(gpu),
+            entries: &[
+                BindGroupEntry {
+                    binding: 0,
+                    resource: BindingResource::TextureView(&view),
+                },
+                BindGroupEntry {
+                    binding: 1,
+                    resource: settings_buffer.as_entire_binding(),
+                },
+            ],
+        });
 
         Self {
             texture,
@@ -388,6 +521,8 @@ impl VolumeMaskBuffer {
             undo: Vec::new(),
             undo_requested: false,
             settings,
+            settings_buffer,
+            binding,
         }
     }
 }
