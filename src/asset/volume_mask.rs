@@ -101,6 +101,7 @@ impl VolumeMaskBuffer {
         };
 
         Self::from_texture_settings(
+            gpu,
             texture,
             settings,
             file.size(),
@@ -114,17 +115,11 @@ impl VolumeMaskBuffer {
     pub fn empty(gpu: &Gpu, size: Extent3d, name: String) -> Self {
         let label = Some(type_name::<Self>());
 
-        // Each voxel in an R16Float texture occupies 2 bytes.
-        // Initialize every voxel to 1.0 (preserve the entire volume).
-        let voxel_count = size.width as usize
-            * size.height as usize
-            * size.depth_or_array_layers as usize;
+        let voxel_count =
+            size.width as usize * size.height as usize * size.depth_or_array_layers as usize;
+        let data = vec![f16::from_f32(1.0); voxel_count];
+        let voxel_size = UVec3::new(size.width, size.height, size.depth_or_array_layers);
 
-        // 1.0 in IEEE 754 half-precision (R16Float) format.
-        let one = 0x3C00u16.to_le_bytes();
-        let data = one.repeat(voxel_count);
-
-        // Create a 3D GPU texture containing the empty mask.
         let texture = gpu.device().create_texture_with_data(
             gpu.queue(),
             &TextureDescriptor {
@@ -134,15 +129,13 @@ impl VolumeMaskBuffer {
                 sample_count: 1,
                 dimension: TextureDimension::D3,
                 format: TextureFormat::R16Float,
-                usage: TextureUsages::TEXTURE_BINDING
-                    | TextureUsages::COPY_DST,
+                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
                 view_formats: &[],
             },
             TextureDataOrder::LayerMajor,
-            &data,
+            cast_slice(&data),
         );
 
-        // Set the default mask settings.
         let settings = VolumeMaskSettings {
             name,
             visible: true,
@@ -152,12 +145,9 @@ impl VolumeMaskBuffer {
             sdf: false,
         };
 
-        // Reuse the existing function to create the settings
-        // buffer and GPU bind group.
-        Self::from_texture_settings(gpu, texture, settings)
+        Self::from_texture_settings(gpu, texture, settings, voxel_size, Mat4::IDENTITY, data)
     }
 
-  
     pub fn size(&self) -> Extent3d {
         self.texture.size()
     }

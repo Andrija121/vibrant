@@ -13,15 +13,14 @@ use camera::Camera;
 use egui::{Align, CentralPanel, Frame, Layout, Ui};
 use egui::{Panel, Rect};
 use egui_dock::{DockArea, DockState, NodeIndex, Style as DockStyle};
-use event::{Event,Key};
-use glam::{Vec2, Vec3};
+use event::{Event, Key};
+use glam::{Vec2, Vec3, Vec4Swizzles};
 use light::Light;
 use settings::Settings;
 use state::ControllerState;
 use status::Status;
 use web_time::Instant;
 use winit::dpi::PhysicalSize;
-use glam::{Vec3, Vec4Swizzles};
 
 use crate::controller::widgets::controls::ControlsWidget;
 use crate::controller::widgets::{
