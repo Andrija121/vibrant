@@ -110,7 +110,7 @@ impl Asset {
         if volume_size.min_element() == 0 {
             return false;
         }
-        
+
         let size = Extent3d {
             width: volume_size.x,
             height: volume_size.y,
@@ -118,7 +118,7 @@ impl Asset {
         };
 
         // Create the empty mask.
-        let mask = VolumeMaskBuffer::empty(gpu, size, name);
+        let mask = VolumeMaskBuffer::empty(gpu, size, volume.transform(), name);
 
         // Add it to the application's mask collection.
         self.masks.push(mask);
@@ -264,7 +264,8 @@ impl Asset {
         for volume in &self.volumes {
             volume.update_settings(gpu);
         }
-        for mask in &self.masks {
+        for mask in &mut self.masks {
+            mask.undo(gpu);
             mask.update_settings(gpu);
         }
 
