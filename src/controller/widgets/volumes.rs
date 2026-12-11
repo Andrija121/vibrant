@@ -169,6 +169,24 @@ impl VolumesWidget {
             })
             .map(|volume| volume.settings().mask)
     }
+    
+    pub fn active_volume_index(
+        &self,
+        volumes: &[VolumeFractionBuffer],
+    ) -> Option<usize> {
+        let selected = self.selected_volume;
+        volumes
+            .iter()
+            .position(|volume| selected.is_some_and(|id| volume.settings().id == id))
+            .or_else(|| volumes.iter().position(|volume| volume.settings().visible))
+            .or_else(|| {
+                volumes
+                    .iter()
+                    .enumerate()
+                    .max_by_key(|(_, volume)| volume.size().element_product())
+                    .map(|(index, _)| index)
+            })
+    }
 
     fn show_volume(
         &mut self,

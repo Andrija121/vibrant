@@ -94,34 +94,55 @@ impl Asset {
 
     // new fn
     //adding mask to application
-    pub fn create_empty_mask(&mut self, gpu: &Gpu, name: String) -> bool {
-        // Find the largest loaded brain volume.
-        let Some(volume) = self
-            .volumes
-            .iter()
-            .max_by_key(|volume| volume.size().element_product())
-        else {
+    pub fn create_empty_mask(&mut self, gpu: &Gpu, target_volume: Option<usize>) -> bool {
+        let Some(volume_index) = target_volume.or_else(|| {
+            self.volumes
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, volume)| volume.size().element_product())
+                .map(|(index, _)| index)
+        }) else {
             // Cannot create a correctly sized mask without a brain volume.
             return false;
         };
 
-        // Use the brain volume's dimensions for the mask.
+        let Some(volume) = self.volumes.get(volume_index) else {
+            return false;
+        };
+
         let volume_size = volume.size();
         if volume_size.min_element() == 0 {
             return false;
         }
-        
+
         let size = Extent3d {
             width: volume_size.x,
             height: volume_size.y,
             depth_or_array_layers: volume_size.z,
         };
+        let transform = volume.transform();
+        let base_name = volume.settings().name.clone();
 
-        // Create the empty mask.
-        let mask = VolumeMaskBuffer::empty(gpu, size, name);
+        let mut index = 1;
+        let name = loop {
+            let candidate = format!("{base_name} mask {index}");
+            if !self
+                .masks
+                .iter()
+                .any(|mask| mask.settings().name == candidate)
+            {
+                break candidate;
+            }
+            index += 1;
+        };
 
-        // Add it to the application's mask collection.
+        // Create and add the empty mask.
+        let mask_index = self.masks.len();
+        let mask = VolumeMaskBuffer::empty(gpu, size, transform, name);
         self.masks.push(mask);
+
+        // Assign the new mask to the target volume so brushing targets it immediately.
+        self.volumes[volume_index].settings_mut().mask = mask_index;
 
         // Notify the application that the assets have changed.
         self.changed = true;
@@ -294,7 +315,8 @@ impl Asset {
         for volume in &self.volumes {
             volume.update_settings(gpu);
         }
-        for mask in &self.masks {
+        for mask in &mut self.masks {
+            mask.undo(gpu);
             mask.update_settings(gpu);
         }
 
