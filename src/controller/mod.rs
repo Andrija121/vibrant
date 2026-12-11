@@ -134,7 +134,7 @@ impl egui_dock::TabViewer for ControllerTabViewer<'_> {
                 );
             }
             Tab::Masks => {
-                self.mask_widget.show(ui, &mut self.asset.masks);
+                self.mask_widget.show(ui, &self.asset.volumes, &mut self.asset.masks);
             }
             Tab::Tractography => {
                 self.tractography_widget
@@ -399,10 +399,9 @@ impl Controller {
                     .show_inside(ui, &mut viewer);
             });
 
-        //new code
-        if self.mask_widget.take_create_requested() {
-            let target_volume = self.volumes_widget.active_volume_index(&asset.volumes);
-            asset.create_empty_mask(gpu, target_volume);
+
+        if let Some(target_volume) = self.mask_widget.take_create_requested() {
+            asset.create_empty_mask(gpu, Some(target_volume));
         }
 
 

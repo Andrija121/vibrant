@@ -1,18 +1,22 @@
 use std::iter::zip;
 
-use egui::{Grid, Ui};
+use egui::{Button, ComboBox, Grid, Ui};
 use itertools::Itertools;
 
 use crate::{
-    asset::volume_mask::{VolumeMaskBuffer, VolumeMaskSettings},
+    asset::{
+        volume_fraction::VolumeFractionBuffer,
+        volume_mask::{VolumeMaskBuffer, VolumeMaskSettings},
+    },
     controller::components::UIComponents,
     util::{ResponseExtentions, Tracked},
 };
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct MasksWidget {
     changed: bool,
-    create_requested: bool,
+    selected_volume_id: Option<u64>,
+    create_requested: Option<usize>,
 }
 
 impl Tracked for MasksWidget {
@@ -21,46 +25,57 @@ impl Tracked for MasksWidget {
     }
 }
 
-/*
-impl Default for MasksWidget {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-*/
-//new code
-impl Default for MasksWidget {
-    fn default() -> Self {
-        Self {
-            changed: false,
-            create_requested: false,
-        }
-    }
-}
-
-//edited
 impl MasksWidget {
     pub fn new() -> Self {
-        Self { changed: false, create_requested: false }
-    }
-    pub fn take_create_requested(&mut self) -> bool {
-        std::mem::take(&mut self.create_requested)
+        Self::default()
     }
 
-    /*
-    impl MasksWidget {
-        pub fn new() -> Self {
-            Self { changed: false }
-        }
-    */
+    pub fn take_create_requested(&mut self) -> Option<usize> {
+        self.create_requested.take()
+    }
 
-    pub fn show(&mut self, ui: &mut Ui, masks: &mut [VolumeMaskBuffer]) {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        volumes: &[VolumeFractionBuffer],
+        masks: &mut [VolumeMaskBuffer],
+    ) {
+        let selected_index = self
+            .selected_volume_id
+            .and_then(|id| volumes.iter().position(|v| v.settings().id == id))
+            .or_else(|| (!volumes.is_empty()).then_some(0));
 
-        //new code
-        if ui.button("➕ Create Empty Mask").clicked() {
-            self.create_requested = true;
-            self.changed = true;
-        }
+        self.selected_volume_id = selected_index.map(|i| volumes[i].settings().id);
+
+        let selected_label = selected_index
+            .map(|i| volumes[i].settings().name.as_str())
+            .unwrap_or("No volumes loaded");
+
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(!volumes.is_empty(), |ui| {
+                ComboBox::from_id_salt("empty_mask_target_volume")
+                    .selected_text(selected_label)
+                    .show_ui(ui, |ui| {
+                        for volume in volumes {
+                            let settings = volume.settings();
+                            ui.selectable_value(
+                                &mut self.selected_volume_id,
+                                Some(settings.id),
+                                &settings.name,
+                            );
+                        }
+                    });
+
+                if ui
+                    .add(Button::new("➕ Create Empty Mask"))
+                    .on_hover_text("Create a blank mask aligned to the selected volume")
+                    .clicked()
+                {
+                    self.create_requested = selected_index;
+                    self.changed = true;
+                }
+            });
+        });
 
         ui.separator();
 
