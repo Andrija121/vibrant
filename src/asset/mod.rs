@@ -6,6 +6,7 @@ pub mod line;
 pub mod material;
 pub mod noise;
 pub mod radiance;
+pub mod resection_metrics;
 pub mod texture;
 pub mod tractography;
 pub mod volume;
@@ -23,7 +24,8 @@ use volume::PhysicalVolume;
 use crate::{
     asset::{
         colormap::Colormap, crop::CropBuffer, hdri::HdriBuffer, radiance::GaussianRadianceBuffer,
-        volume_fraction::VolumeFractionBuffer, volume_mask::VolumeMaskBuffer,
+        resection_metrics::ResectionMetrics, volume_fraction::VolumeFractionBuffer,
+        volume_mask::VolumeMaskBuffer,
     },
     controller::{settings::RenderMode, Controller},
     file::FileStage,
@@ -42,6 +44,7 @@ pub struct Asset {
     pub line: Option<LineBuffer>,
     pub volumes: Vec<VolumeFractionBuffer>,
     pub masks: Vec<VolumeMaskBuffer>,
+    pub resection_metrics: ResectionMetrics,
     // The single shared medium: volume density in the sampled textures (marched
     // by the volume renderer), plus a `line_extinction` side texture the line
     // deposit fills. Allocated whenever a volume OR a line is loaded.
@@ -78,6 +81,7 @@ impl Asset {
             crop: CropBuffer::new(gpu),
             hdri: HdriBuffer::new(gpu),
             masks: vec![VolumeMaskBuffer::none(gpu)],
+            resection_metrics: ResectionMetrics::new(gpu),
 
             line: None,
             volumes: Vec::new(),
@@ -288,7 +292,7 @@ impl Asset {
             // and tumour segmentation immutable.
             if let Some(mask_index) = controller.volumes().erase_mask_index(&self.volumes) {
                 if let Some(mask) = self.masks.get_mut(mask_index) {
-                    if mask.settings().name != "None" {
+                    if mask.is_resection() {
                         if let Some(hit) = mask.ray_hit(origin, direction) {
                             self.changed |= mask.erase_sphere(
                                 gpu,
@@ -317,6 +321,19 @@ impl Asset {
         }
         for mask in &mut self.masks {
             mask.update_settings(gpu);
+        }
+
+        if !controller.brush_dragging() {
+            for (mask_index, mask) in self.masks.iter().enumerate() {
+                if mask.is_resection() {
+                    self.changed |= self.resection_metrics.update(
+                        gpu,
+                        mask_index,
+                        mask,
+                        &self.masks,
+                    );
+                }
+            }
         }
 
         // Rebuild the tractography acceleration structure when the voxel

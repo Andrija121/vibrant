@@ -165,9 +165,31 @@ pub struct VolumeMaskSettings {
     pub name: String,
     pub visible: bool,
     pub sdf: bool,
+    pub sdf_inside_positive: bool,
     pub inverted: bool,
     pub offset: f32,
     pub width: f32,
+    pub calculation_role: MaskCalculationRole,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum MaskCalculationRole {
+    #[default]
+    Reference,
+    Tumor,
+    Brain,
+    CriticalStructure,
+}
+
+impl MaskCalculationRole {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Reference => "Reference only",
+            Self::Tumor => "Tumor",
+            Self::Brain => "Brain (for healthy tissue)",
+            Self::CriticalStructure => "Critical structure",
+        }
+    }
 }
 
 impl VolumeMaskSettings {
@@ -194,6 +216,7 @@ pub struct VolumeMaskSettingsBuffer {
 
 pub struct VolumeMaskBuffer {
     texture: Texture,
+    initial_texture: Option<Texture>,
     //view: TextureView,
     // TODO(MASK-CPU-001): This CPU-side voxel copy is the prototype erase
     // storage. Replace it with a writable GPU 3D resection mask; retain only
@@ -206,6 +229,8 @@ pub struct VolumeMaskBuffer {
     redo: Vec<Vec<f16>>,
     stroke_snapshot: Option<Vec<f16>>,
     stroke_active: bool,
+    revision: u64,
+    is_resection: bool,
     settings: VolumeMaskSettings,
     settings_buffer: Buffer,
 
@@ -246,6 +271,8 @@ impl VolumeMaskBuffer {
             width: 0.02,
             inverted: false,
             sdf: file.is_signed(),
+            sdf_inside_positive: true,
+            calculation_role: MaskCalculationRole::Reference,
         };
 
         Self::from_texture_settings(
@@ -255,6 +282,7 @@ impl VolumeMaskBuffer {
             file.size(),
             file.transform(),
             data,
+            false,
         )
     }
 
@@ -292,12 +320,30 @@ impl VolumeMaskBuffer {
             width: 0.02,
             inverted: false,
             sdf: false,
+            sdf_inside_positive: true,
+            calculation_role: MaskCalculationRole::Reference,
         };
-        Self::from_texture_settings(gpu, texture, settings, voxel_size, transform, data)
+        Self::from_texture_settings(gpu, texture, settings, voxel_size, transform, data, true)
     }
 
     pub fn size(&self) -> Extent3d {
         self.texture.size()
+    }
+
+    pub fn texture(&self) -> &Texture {
+        &self.texture
+    }
+
+    pub(crate) fn initial_texture(&self) -> Option<&Texture> {
+        self.initial_texture.as_ref()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn is_resection(&self) -> bool {
+        self.is_resection
     }
 
     pub fn binding(&self) -> &BindGroup {
@@ -357,6 +403,10 @@ impl VolumeMaskBuffer {
 
     pub fn transform(&self) -> Mat4 {
         self.transform
+    }
+
+    pub fn data(&self) -> &[f16] {
+        &self.data
     }
 
     pub fn can_undo(&self) -> bool {
@@ -459,10 +509,12 @@ impl VolumeMaskBuffer {
             width: 0.0,
             inverted: false,
             sdf: false,
+            sdf_inside_positive: true,
+            calculation_role: MaskCalculationRole::Reference,
         };
 
         let voxel_size = UVec3::new(size.width, size.height, size.depth_or_array_layers);
-        Self::from_texture_settings(gpu, texture, settings, voxel_size, transform, data)
+        Self::from_texture_settings(gpu, texture, settings, voxel_size, transform, data, true)
     }
 
     /// Finds the first mask voxel intersected by a world-space ray.
@@ -519,7 +571,7 @@ impl VolumeMaskBuffer {
         changed
     }
 
-    fn upload(&self, gpu: &Gpu) {
+    fn upload(&mut self, gpu: &Gpu) {
         let row_bytes = self.voxel_size.x as usize * size_of::<f16>();
         let bytes_per_row = (row_bytes + 255) & !255;
         let mut padded = vec![0u8; bytes_per_row * self.voxel_size.y as usize * self.voxel_size.z as usize];
@@ -552,6 +604,7 @@ impl VolumeMaskBuffer {
                 depth_or_array_layers: self.voxel_size.z,
             },
         );
+        self.revision = self.revision.wrapping_add(1);
     }
 
     pub fn none(gpu: &Gpu) -> VolumeMaskBuffer {
@@ -586,9 +639,11 @@ impl VolumeMaskBuffer {
             width: 0.00,
             inverted: false,
             sdf: false,
+            sdf_inside_positive: true,
+            calculation_role: MaskCalculationRole::Reference,
         };
 
-        Self::from_texture_settings(gpu, texture, settings, size, Mat4::IDENTITY, data)
+        Self::from_texture_settings(gpu, texture, settings, size, Mat4::IDENTITY, data, false)
     }
 
     fn from_texture_settings(
@@ -598,8 +653,33 @@ impl VolumeMaskBuffer {
         size: UVec3,
         transform: Mat4,
         data: Vec<f16>,
+        is_resection: bool,
     ) -> Self {
         let label = Some(type_name::<Self>());
+
+        let initial_texture = if is_resection {
+            Some(gpu.device().create_texture_with_data(
+                gpu.queue(),
+                &TextureDescriptor {
+                    label: Some("resection.mask.initial"),
+                    size: Extent3d {
+                        width: size.x,
+                        height: size.y,
+                        depth_or_array_layers: size.z,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: TextureDimension::D3,
+                    format: TextureFormat::R16Float,
+                    usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                    view_formats: &[],
+                },
+                TextureDataOrder::LayerMajor,
+                cast_slice(&data),
+            ))
+        } else {
+            None
+        };
 
         let settings_buffer = gpu.device().create_buffer_init(&BufferInitDescriptor {
             label,
@@ -626,6 +706,7 @@ impl VolumeMaskBuffer {
 
         Self {
             texture,
+            initial_texture,
             //view,
             voxel_size: size,
             transform,
@@ -635,6 +716,8 @@ impl VolumeMaskBuffer {
             redo: Vec::new(),
             stroke_snapshot: None,
             stroke_active: false,
+            revision: 0,
+            is_resection,
             settings,
             settings_buffer,
             binding,
@@ -645,6 +728,9 @@ impl VolumeMaskBuffer {
 impl Drop for VolumeMaskBuffer {
     fn drop(&mut self) {
         self.texture.destroy();
+        if let Some(texture) = &self.initial_texture {
+            texture.destroy();
+        }
     }
 }
 // Not sure if this is the best place for this test, but it is a good place to start.
