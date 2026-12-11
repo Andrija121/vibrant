@@ -106,6 +106,9 @@ impl MasksWidget {
                 });
 
                 ui.inline(&response, |ui| {
+                    if ui.color_edit_button_rgb(&mut settings.color).changed() {
+                        self.track();
+                    }
                     ui.toggle_inverted(&mut settings.inverted).track(self);
                     ui.toggle_visible(&mut settings.visible).track(self);
                 });

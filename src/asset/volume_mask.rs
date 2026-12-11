@@ -1,6 +1,5 @@
 use std::any::type_name;
 
-
 use bytemuck::{bytes_of, checked::cast_slice, Pod, Zeroable};
 use glam::{Mat4, UVec3, Vec3};
 use half::f16;
@@ -9,7 +8,6 @@ use wgpu::{
     wgt::TextureDataOrder,
     *,
 };
-
 
 use crate::{file::VolumeFile, gpu::Gpu};
 
@@ -168,16 +166,28 @@ pub struct VolumeMaskSettings {
     pub inverted: bool,
     pub offset: f32,
     pub width: f32,
+    pub color: [f32; 3],
 }
 
 impl VolumeMaskSettings {
     fn to_buffer(&self) -> VolumeMaskSettingsBuffer {
+        let [r, g, b] = self.color;
+        let strength = r.max(g).max(b).clamp(0.0, 1.0);
+        let linear = egui::Rgba::from_srgba_unmultiplied(
+            (r.clamp(0.0, 1.0) * 255.0) as u8,
+            (g.clamp(0.0, 1.0) * 255.0) as u8,
+            (b.clamp(0.0, 1.0) * 255.0) as u8,
+            255,
+        );
+
         VolumeMaskSettingsBuffer {
             visible: self.visible as u32,
             invert: self.inverted as u32,
             sdf: self.sdf as u32,
             offset: self.offset,
             width: self.width,
+            _pad: [0.0; 3],
+            color: [linear.r(), linear.g(), linear.b(), strength],
         }
     }
 }
@@ -190,6 +200,8 @@ pub struct VolumeMaskSettingsBuffer {
     sdf: u32,
     offset: f32,
     width: f32,
+    _pad: [f32; 3],
+    color: [f32; 4],
 }
 
 pub struct VolumeMaskBuffer {
@@ -246,6 +258,7 @@ impl VolumeMaskBuffer {
             width: 0.02,
             inverted: false,
             sdf: file.is_signed(),
+            color: [0.0, 0.0, 0.0],
         };
 
         Self::from_texture_settings(
@@ -257,7 +270,6 @@ impl VolumeMaskBuffer {
             data,
         )
     }
-
 
     // New function
     // creating empty mask
@@ -292,6 +304,7 @@ impl VolumeMaskBuffer {
             width: 0.02,
             inverted: false,
             sdf: false,
+            color: [0.0, 0.0, 0.0],
         };
         Self::from_texture_settings(gpu, texture, settings, voxel_size, transform, data)
     }
@@ -459,6 +472,7 @@ impl VolumeMaskBuffer {
             width: 0.0,
             inverted: false,
             sdf: false,
+            color: [0.0, 0.0, 0.0],
         };
 
         let voxel_size = UVec3::new(size.width, size.height, size.depth_or_array_layers);
@@ -586,6 +600,7 @@ impl VolumeMaskBuffer {
             width: 0.00,
             inverted: false,
             sdf: false,
+            color: [0.0, 0.0, 0.0],
         };
 
         Self::from_texture_settings(gpu, texture, settings, size, Mat4::IDENTITY, data)
@@ -647,7 +662,7 @@ impl Drop for VolumeMaskBuffer {
         self.texture.destroy();
     }
 }
-// Not sure if this is the best place for this test, but it is a good place to start.
+
 #[cfg(test)]
 mod tests {
     use super::*;
