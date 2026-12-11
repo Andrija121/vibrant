@@ -257,7 +257,7 @@ impl VolumeMaskBuffer {
             data,
         )
     }
-   
+
 
     // New function
     // creating empty mask
@@ -520,7 +520,7 @@ impl VolumeMaskBuffer {
     }
 
     fn upload(&self, gpu: &Gpu) {
-        let row_bytes = self.voxel_size.x as usize * std::mem::size_of::<f16>();
+        let row_bytes = self.voxel_size.x as usize * size_of::<f16>();
         let bytes_per_row = (row_bytes + 255) & !255;
         let mut padded = vec![0u8; bytes_per_row * self.voxel_size.y as usize * self.voxel_size.z as usize];
 

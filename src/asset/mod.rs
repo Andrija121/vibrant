@@ -316,7 +316,6 @@ impl Asset {
             volume.update_settings(gpu);
         }
         for mask in &mut self.masks {
-            mask.undo(gpu);
             mask.update_settings(gpu);
         }
 

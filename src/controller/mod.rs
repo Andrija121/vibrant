@@ -419,7 +419,7 @@ impl Controller {
 
             if FileStage::loading() {
                 let rect =
-                    egui::Rect::from_center_size(ui.max_rect().center(), egui::Vec2::splat(48.0));
+                    Rect::from_center_size(ui.max_rect().center(), egui::Vec2::splat(48.0));
                 egui::Spinner::new().size(32.0).paint_at(ui, rect);
             }
 
