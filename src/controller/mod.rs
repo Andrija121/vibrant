@@ -13,7 +13,7 @@ use camera::Camera;
 use egui::{Align, CentralPanel, Frame, Layout, Ui};
 use egui::{Panel, Rect};
 use egui_dock::{DockArea, DockState, NodeIndex, Style as DockStyle};
-use event::{Event, Key};
+use event::Event;
 use glam::{Vec2, Vec3, Vec4Swizzles};
 use light::Light;
 use settings::Settings;
@@ -80,6 +80,7 @@ fn default_dock_state() -> DockState<Tab> {
 /// `egui_dock::DockArea` can dispatch to it without knowing about
 /// `Controller`'s fields.
 struct ControllerTabViewer<'a> {
+    gpu: &'a Gpu,
     asset: &'a mut Asset,
     camera: &'a mut Camera,
     settings: &'a mut Settings,
@@ -124,8 +125,13 @@ impl egui_dock::TabViewer for ControllerTabViewer<'_> {
                 self.crop_widget.show(ui, &mut self.asset.crop);
             }
             Tab::Volumes => {
-                self.volumes_widget
-                    .show(ui, &mut self.asset.volumes, &self.asset.masks);
+                self.volumes_widget.show(
+                    ui,
+                    self.gpu,
+                    self.settings,
+                    &mut self.asset.volumes,
+                    &mut self.asset.masks,
+                );
             }
             Tab::Masks => {
                 self.mask_widget.show(ui, &mut self.asset.masks);
@@ -144,15 +150,7 @@ impl egui_dock::TabViewer for ControllerTabViewer<'_> {
                 );
             }
             Tab::Controls => {
-                let erase_target_name = self.volumes_widget.erase_target_name(
-                    &self.asset.volumes,
-                    &self.asset.masks,
-                );
-                self.controls_widget.show(
-                    ui,
-                    self.settings,
-                    erase_target_name,
-                );
+                self.controls_widget.show(ui);
             }
             Tab::Debug => {
                 self.rendering_widget.show_debug(
@@ -286,11 +284,9 @@ impl Controller {
     }
 
     pub fn event(&mut self, event: Event) {
-        // Toggle brush selection
-        let toggle_brush =
-            self.state.control && matches!(event, Event::KeyPressed(Key::CapsLock));
+        let ctrl_shift_was_down = self.state.control && self.state.shift;
         self.state = self.state.update(event);
-        if toggle_brush {
+        if !ctrl_shift_was_down && self.state.control && self.state.shift {
             self.settings.erase_brush = !self.settings.erase_brush;
         }
 
@@ -382,6 +378,7 @@ impl Controller {
                 ui.take_available_width();
 
                 let mut viewer = ControllerTabViewer {
+                    gpu,
                     asset: &mut *asset,
                     camera: &mut self.camera,
                     settings: &mut self.settings,
@@ -479,14 +476,15 @@ impl Controller {
                     ui.ctx()
                         .set_cursor_icon(egui::CursorIcon::None);
 
+                    let brush_radius_pixels = self.settings.brush_radius
+                        * viewport.response.rect.height()
+                        / (2.0 * self.camera.extent());
                     ui.painter().circle_stroke(
                         pointer,
-                        self.settings.brush_radius,
+                        brush_radius_pixels,
                         egui::Stroke::new(1.5, egui::Color32::RED),
                     );
-                    if self.settings.show_brush_center_dot
-                        && self.settings.brush_radius > 1.0
-                    {
+                    if self.settings.show_brush_center_dot && brush_radius_pixels > 1.0 {
                         ui.painter()
                             .circle_filled(pointer, 1.0, egui::Color32::DARK_GRAY);
                     }
@@ -609,5 +607,29 @@ impl Controller {
             || self.masks().changed()
             || self.tractography().changed()
             || self.rendering().changed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::controller::event::Key;
+
+    #[test]
+    fn ctrl_shift_toggles_the_brush_once_per_chord_press() {
+        let mut controller = Controller::new();
+
+        controller.event(Event::KeyPressed(Key::Control));
+        assert!(!controller.settings().erase_brush);
+
+        controller.event(Event::KeyPressed(Key::Shift));
+        assert!(controller.settings().erase_brush);
+
+        controller.event(Event::KeyPressed(Key::Shift));
+        assert!(controller.settings().erase_brush);
+
+        controller.event(Event::KeyReleased(Key::Shift));
+        controller.event(Event::KeyPressed(Key::Shift));
+        assert!(!controller.settings().erase_brush);
     }
 }

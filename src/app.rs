@@ -285,7 +285,7 @@ fn keycode(code: KeyCode) -> Option<Key> {
         KeyCode::ShiftRight => Some(Key::Shift),
         KeyCode::Backspace => Some(Key::Backspace),
         KeyCode::CapsLock => Some(Key::CapsLock),
-        KeyCode::ControlLeft => Some(Key::Control),
+        KeyCode::ControlLeft | KeyCode::ControlRight => Some(Key::Control),
         KeyCode::NumpadBackspace => Some(Key::Backspace),
         _ => None,
     }
