@@ -50,27 +50,35 @@ fn reduce_mask(
         let current = textureLoad(mask_texture, voxel, 0).r;
         let initial = textureLoad(initial_mask_texture, voxel, 0).r;
         let removed = clamp(initial - current, 0.0, 1.0);
-        values.x = removed;
 
+        var tumor = 0.0;
         if params.has_tumor != 0u {
-            let tumor = label_value(
+            tumor = label_value(
                 textureLoad(tumor_texture, voxel, 0).r,
                 params.tumor_sdf,
                 params.tumor_inside_positive,
             );
             values.y = removed * tumor;
             values.z = tumor;
-            if params.has_brain != 0u {
-                let brain = label_value(
-                    textureLoad(brain_texture, voxel, 0).r,
-                    params.brain_sdf,
-                    params.brain_inside_positive,
-                );
-                values.w = removed * brain * (1.0 - tumor);
-            }
         }
 
-        if params.has_critical != 0u && removed > 0.0 {
+        var brain = 0.0;
+        if params.has_brain != 0u {
+            brain = label_value(
+                textureLoad(brain_texture, voxel, 0).r,
+                params.brain_sdf,
+                params.brain_inside_positive,
+            );
+            values.w = removed * brain * (1.0 - tumor);
+        }
+
+        // Only count removed voxels that belong to brain or tumor tissue (ignore air)
+        let tissue = max(tumor, brain);
+        let has_tissue_masks = (params.has_tumor != 0u) || (params.has_brain != 0u);
+        let tissue_removed = select(removed, removed * tissue, has_tissue_masks);
+        values.x = tissue_removed;
+
+        if params.has_critical != 0u && tissue_removed > 0.0 {
             critical_distance = textureLoad(critical_distance_texture, voxel, 0).r;
         }
     }

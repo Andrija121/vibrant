@@ -244,11 +244,8 @@ impl ResectionMetrics {
                     values.tumor_status = Some("The tumor label contains no voxels.".to_owned());
                 }
             }
-            if references.brain.is_some() && references.tumor.is_some() {
+            if references.brain.is_some() {
                 values.healthy_tissue_cm3 = Some(result.values[3] * voxel_volume);
-            } else if references.brain.is_some() {
-                values.healthy_status =
-                    Some("Assign a tumor segmentation to exclude tumor tissue.".to_owned());
             }
             if references.critical.is_some() && result.values[4] < MAX_DISTANCE {
                 values.critical_distance_mm = Some(result.values[4]);
@@ -271,10 +268,7 @@ impl ResectionMetrics {
             if references.tumor.is_some() && values.eor_percent.is_none() {
                 values.tumor_status = Some(error.clone());
             }
-            if references.brain.is_some()
-                && references.tumor.is_some()
-                && values.healthy_tissue_cm3.is_none()
-            {
+            if references.brain.is_some() && values.healthy_tissue_cm3.is_none() {
                 values.healthy_status = Some(error.clone());
             }
             if references.critical.is_some() && values.critical_distance_mm.is_none() {
@@ -398,7 +392,7 @@ impl MaskMetrics {
             size: size.to_array(),
             partial_count,
             has_tumor: u32::from(tumor.is_some()),
-            has_brain: u32::from(brain.is_some() && tumor.is_some()),
+            has_brain: u32::from(brain.is_some()),
             has_critical: u32::from(critical_ready),
             tumor_sdf: u32::from(tumor.is_some_and(|reference| reference.mask.settings().sdf)),
             tumor_inside_positive: u32::from(
@@ -704,6 +698,7 @@ fn same_grid(a: &VolumeMaskBuffer, b: &VolumeMaskBuffer) -> bool {
             .all(|(a, b)| (a - b).abs() <= 1.0e-5)
 }
 
+/*
 fn values_with_statuses(mut values: MaskMetricValues, statuses: RoleStatuses) -> MaskMetricValues {
     let tumor_missing = statuses.tumor.is_some();
     let brain_missing = statuses.brain.is_some();
@@ -715,6 +710,15 @@ fn values_with_statuses(mut values: MaskMetricValues, statuses: RoleStatuses) ->
             None
         }
     });
+    values.critical_status = values.critical_status.or(statuses.critical);
+    values
+}
+*/
+
+// Removes the error status that previously complained when a Brain mask was assigned without a Tumor mask.
+fn values_with_statuses(mut values: MaskMetricValues, statuses: RoleStatuses) -> MaskMetricValues {
+    values.tumor_status = values.tumor_status.or(statuses.tumor);
+    values.healthy_status = values.healthy_status.or(statuses.brain);
     values.critical_status = values.critical_status.or(statuses.critical);
     values
 }

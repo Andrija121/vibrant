@@ -284,7 +284,7 @@ impl VolumeMaskBuffer {
             inverted: false,
             sdf: file.is_signed(),
             color: [0.0, 0.0, 0.0],
-            sdf_inside_positive: true,
+            sdf_inside_positive: false,
             calculation_role: MaskCalculationRole::Reference,
         };
 
@@ -333,7 +333,7 @@ impl VolumeMaskBuffer {
             inverted: false,
             sdf: false,
             color: [0.0, 0.0, 0.0],
-            sdf_inside_positive: true,
+            sdf_inside_positive: false,
             calculation_role: MaskCalculationRole::Reference,
         };
         Self::from_texture_settings(gpu, texture, settings, voxel_size, transform, data, true)
@@ -523,7 +523,7 @@ impl VolumeMaskBuffer {
             inverted: false,
             sdf: false,
             color: [0.0, 0.0, 0.0],
-            sdf_inside_positive: true,
+            sdf_inside_positive: false,
             calculation_role: MaskCalculationRole::Reference,
         };
 
@@ -654,7 +654,7 @@ impl VolumeMaskBuffer {
             inverted: false,
             sdf: false,
             color: [0.0, 0.0, 0.0],
-            sdf_inside_positive: true,
+            sdf_inside_positive: false,
             calculation_role: MaskCalculationRole::Reference,
         };
 
