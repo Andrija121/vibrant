@@ -186,6 +186,7 @@ pub struct Controller {
     brush_ray_direction: Vec3,
     brush_dragging: bool,
     brush_drag_started: bool,
+    show_resection_metrics: bool,
 
     /// The 3D world-space point under the mouse cursor, computed every frame
     /// from `state.position`, `viewport`, and the camera matrices.
@@ -224,6 +225,7 @@ impl Controller {
             brush_ray_direction: Vec3::Z,
             brush_dragging: false,
             brush_drag_started: false,
+            show_resection_metrics: false,
 
             mouse_world: None,
         }
@@ -339,6 +341,14 @@ impl Controller {
                 }
 
                 if ui
+                    .button("📊 Calculations")
+                    .on_hover_text("Show or hide resection calculations.")
+                    .clicked()
+                {
+                    self.show_resection_metrics = !self.show_resection_metrics;
+                }
+
+                if ui
                     .button(format!("{} GitHub", icons::regular::GITHUB_LOGO))
                     .on_hover_text("Open the VIBRANT source repository on GitHub.")
                     .clicked()
@@ -354,13 +364,6 @@ impl Controller {
                         format!("Compiling shaders {built}/{total}"),
                         built as f32 / total as f32,
                     );
-                }
-
-                // Show the live 3D coordinates in the top toolbar
-                if let Some(p) = self.mouse_world {
-                    ui.separator();
-                    ui.label(format!("Cursor 3D: ({:.1}, {:.1}, {:.1})", p.x, p.y, p.z))
-                        .on_hover_text("3D world-space position under the mouse cursor");
                 }
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -404,6 +407,9 @@ impl Controller {
             asset.create_empty_mask(gpu, Some(target_volume));
         }
 
+        if let Some(mask_index) = self.mask_widget.take_delete_requested() {
+            asset.delete_mask(mask_index, &mut self.settings);
+        }
 
         let viewport = CentralPanel::no_frame().show(ui, |ui| {
             if asset.volumes.is_empty() && asset.line.is_none() && !FileStage::loading() {
@@ -525,6 +531,121 @@ impl Controller {
                 picking::ray_pivot_point(&ray, pivot, plane_normal)
             })
         };
+
+        if self.show_resection_metrics {
+            let mask_calculations = asset
+                .masks
+                .iter()
+                .enumerate()
+                .filter(|(_, mask)| mask.is_resection())
+                .map(|(mask_index, mask)| {
+                    let volume_name = asset
+                        .volumes
+                        .iter()
+                        .find(|volume| volume.settings().mask == mask_index)
+                        .map(|volume| volume.settings().name.clone());
+                    let label = volume_name.map_or_else(
+                        || mask.settings().name.clone(),
+                        |volume_name| format!("{volume_name} · {}", mask.settings().name),
+                    );
+                    (
+                        label,
+                        asset
+                            .resection_metrics
+                            .values(mask_index, mask, &asset.masks),
+                    )
+                })
+                .collect::<Vec<_>>();
+
+            let content_rect = ui.ctx().content_rect();
+            let window_width = 420.0;
+            let window_pos = egui::pos2(
+                (content_rect.right() - window_width - 16.0).max(content_rect.left() + 16.0),
+                content_rect.top() + 48.0,
+            );
+            let window_response = egui::Window::new("Resection calculations")
+                .open(&mut self.show_resection_metrics)
+                .default_pos(window_pos)
+                .default_width(window_width)
+                .resizable(true)
+                .show(ui.ctx(), |ui| {
+                    ui.weak(
+                        "Prototype estimates; depend on correctly aligned labels and are not clinically validated.",
+                    );
+                    if mask_calculations.is_empty() {
+                        ui.weak("Create an empty mask to track brush removal.");
+                    } else {
+                        for (label, metrics) in &mask_calculations {
+                            ui.strong(label);
+                            ui.weak("Brush removal since this mask was created; each mask uses its own voxel spacing.");
+                            egui::Grid::new(format!("ResectionCalculationValues-{label}"))
+                                .num_columns(2)
+                                .show(ui, |ui| {
+                                    ui.label("Resected volume");
+                                    if let Some(value) = metrics.removed_volume_cm3 {
+                                        ui.strong(format!("{value:.2} cm³"));
+                                    } else {
+                                        ui.weak(
+                                            metrics.removed_status.as_deref().unwrap_or("Calculating…"),
+                                        );
+                                    }
+                                    ui.end_row();
+
+                                    ui.label("EOR").on_hover_text(
+                                        "Removed voxels within the assigned Tumor mask divided by all voxels in that mask. Use a binary subregion mask for subregion-specific EOR.",
+                                    );
+                                    if let Some(value) = metrics.eor_percent {
+                                        ui.strong(format!("{value:.1}%"));
+                                    } else {
+                                        ui.weak(
+                                            metrics.tumor_status.as_deref().unwrap_or("Calculating…"),
+                                        );
+                                    }
+                                    ui.end_row();
+
+                                    ui.label("Healthy tissue removed").on_hover_text(
+                                        "A simplified proxy: removed voxels inside the Brain mask but outside the Tumor mask.",
+                                    );
+                                    if let Some(value) = metrics.healthy_tissue_cm3 {
+                                        ui.strong(format!("{value:.2} cm³"));
+                                    } else {
+                                        ui.weak(
+                                            metrics.healthy_status.as_deref().unwrap_or("Calculating…"),
+                                        );
+                                    }
+                                    ui.end_row();
+
+                                    ui.label("Critical distance").on_hover_text(
+                                        "Nearest voxel-centre distance from removed tissue to the Critical Structure mask; warning at 5 mm.",
+                                    );
+                                    if let Some(value) = metrics.critical_distance_mm {
+                                        let value = format!("{value:.1} mm");
+                                        if metrics.critical_warning {
+                                            ui.colored_label(egui::Color32::RED, value)
+                                                .on_hover_text("Within the 5 mm warning distance.");
+                                        } else {
+                                            ui.label(value);
+                                        }
+                                    } else {
+                                        ui.weak(
+                                            metrics.critical_status.as_deref().unwrap_or("Calculating…"),
+                                        );
+                                    }
+                                    ui.end_row();
+                                });
+                            ui.separator();
+                        }
+                    }
+                });
+            if window_response.is_some_and(|response| {
+                ui.input(|input| input.pointer.hover_pos())
+                    .is_some_and(|pointer| response.response.rect.contains(pointer))
+            }) {
+                self.brush_dragging = false;
+                self.brush_drag_started = false;
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
+            }
+        }
     }
 
     pub fn camera(&self) -> &Camera {
@@ -630,5 +751,12 @@ mod tests {
         controller.event(Event::KeyReleased(Key::Shift));
         controller.event(Event::KeyPressed(Key::Shift));
         assert!(!controller.settings().erase_brush);
+    }
+
+    #[test]
+    fn resection_calculations_start_hidden() {
+        let controller = Controller::new();
+
+        assert!(!controller.show_resection_metrics);
     }
 }

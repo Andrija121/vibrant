@@ -105,17 +105,17 @@ impl VolumesWidget {
 
                     ui.inline(&response, |ui| {
                         let is_erase_target = self.selected_volume == Some(volume.id);
-                        let has_mask = masks
+                        let has_resection_mask = masks
                             .get(volume.mask)
-                            .is_some_and(|mask| mask.settings().name != "None");
-                        ui.add_enabled_ui(volume.visible && has_mask, |ui| {
+                            .is_some_and(|mask| mask.is_resection());
+                        ui.add_enabled_ui(volume.visible && has_resection_mask, |ui| {
                             let brush_selected = settings.erase_brush && is_erase_target;
                             if ui
                                 .selectable_label(brush_selected, icons::regular::ERASER)
                                 .on_hover_text(if brush_selected {
                                     "Disable the brush (Ctrl+Shift)"
                                 } else {
-                                    "Select this volume's mask and enable the brush (Ctrl+Shift)"
+                                    "Select this volume's editable resection mask and enable the brush (Ctrl+Shift)"
                                 })
                                 .clicked()
                             {
@@ -169,7 +169,7 @@ impl VolumesWidget {
             })
             .map(|volume| volume.settings().mask)
     }
-    
+
     pub fn active_volume_index(
         &self,
         volumes: &[VolumeFractionBuffer],
@@ -201,7 +201,7 @@ impl VolumesWidget {
             && self.selected_volume == Some(volume_id)
             && !masks
                 .get(volume.mask)
-                .is_some_and(|mask| mask.settings().name != "None")
+                .is_some_and(|mask| mask.is_resection())
         {
             settings.erase_brush = false;
         }
@@ -248,8 +248,9 @@ impl VolumesWidget {
                         })
                         .response
                         .on_hover_text(
-                            "Mask applied to this volume. Choose \"None\" to show \
-                             the whole volume.",
+                            "One mask is applied to this volume. It clips/attenuates the volume; \
+                             it does not colorize or overlay a segmentation. Masks must be \
+                             assigned here manually.",
                         );
                 });
                 ui.end_row();
@@ -351,6 +352,7 @@ impl VolumesWidget {
                     ui.label(format!("{:.0}%", settings.brush_sensitivity));
                 });
             });
+
         }
     }
 }
