@@ -225,7 +225,7 @@ impl Controller {
             brush_ray_direction: Vec3::Z,
             brush_dragging: false,
             brush_drag_started: false,
-            show_resection_metrics: true,
+            show_resection_metrics: false,
 
             mouse_world: None,
         }
@@ -341,7 +341,7 @@ impl Controller {
                 }
 
                 if ui
-                    .selectable_label(self.show_resection_metrics, "📊 Calculations")
+                    .button("📊 Calculations")
                     .on_hover_text("Show or hide resection calculations.")
                     .clicked()
                 {
@@ -561,9 +561,16 @@ impl Controller {
                 })
                 .collect::<Vec<_>>();
 
+            let content_rect = ui.ctx().content_rect();
+            let window_width = 420.0;
+            let window_pos = egui::pos2(
+                (content_rect.right() - window_width - 16.0).max(content_rect.left() + 16.0),
+                content_rect.top() + 48.0,
+            );
             egui::Window::new("Resection calculations")
                 .open(&mut self.show_resection_metrics)
-                .default_pos(egui::pos2(440.0, 72.0))
+                .default_pos(window_pos)
+                .default_width(window_width)
                 .resizable(true)
                 .show(ui.ctx(), |ui| {
                     ui.weak(
@@ -740,5 +747,12 @@ mod tests {
         controller.event(Event::KeyReleased(Key::Shift));
         controller.event(Event::KeyPressed(Key::Shift));
         assert!(!controller.settings().erase_brush);
+    }
+
+    #[test]
+    fn resection_calculations_start_hidden() {
+        let controller = Controller::new();
+
+        assert!(!controller.show_resection_metrics);
     }
 }
