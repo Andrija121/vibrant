@@ -13,29 +13,6 @@ use crate::{file::VolumeFile, gpu::Gpu};
 
 const HISTORY_LIMIT: usize = 10;
 
-fn resection_mask_data(size: Extent3d) -> Vec<f16> {
-    let total_voxels =
-        (size.width * size.height * size.depth_or_array_layers) as usize;
-    let mut data = vec![f16::from_f32(1.0); total_voxels];
-
-    // Preserve the initial resection: the lower half along the third voxel axis
-    // is excluded, while the upper half remains available.
-    let cut_depth = size.depth_or_array_layers / 2;
-    for z in 0..cut_depth {
-        for y in 0..size.height {
-            for x in 0..size.width {
-                let index =
-                    x as usize
-                        + y as usize * size.width as usize
-                        + z as usize * size.width as usize * size.height as usize;
-                data[index] = f16::from_f32(0.0);
-            }
-        }
-    }
-
-    data
-}
-
 fn find_mask_ray_hit(
     data: &[f16],
     voxel_size: UVec3,
@@ -487,50 +464,6 @@ impl VolumeMaskBuffer {
         }
     }
 
-    pub fn new_resection_mask(
-        gpu: &Gpu,
-        size: Extent3d,
-        transform: Mat4,
-        name: String,
-    ) -> Self {
-        let label = Some(name.as_str());
-
-        let data = resection_mask_data(size);
-
-        let texture = gpu.device().create_texture_with_data(
-            gpu.queue(),
-            &TextureDescriptor {
-                label,
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: TextureDimension::D3,
-                format: TextureFormat::R16Float,
-                usage: TextureUsages::TEXTURE_BINDING
-                    | TextureUsages::COPY_DST
-                    | TextureUsages::COPY_SRC,
-                view_formats: &[],
-            },
-            TextureDataOrder::LayerMajor,
-            cast_slice(&data),
-        );
-
-        let settings = VolumeMaskSettings {
-            name,
-            visible: true,
-            offset: 0.0,
-            width: 0.0,
-            inverted: false,
-            sdf: false,
-            color: [0.0, 0.0, 0.0],
-            sdf_inside_positive: false,
-            calculation_role: MaskCalculationRole::Reference,
-        };
-
-        let voxel_size = UVec3::new(size.width, size.height, size.depth_or_array_layers);
-        Self::from_texture_settings(gpu, texture, settings, voxel_size, transform, data, true)
-    }
-
     /// Finds the first mask voxel intersected by a world-space ray.
     // TODO(MASK-PICK-001): This CPU AABB/ray traversal is only for the
     // prototype. A GPU compute shader can edit a sphere directly once the
@@ -812,26 +745,4 @@ mod tests {
         assert!((data[index].to_f32() - 0.5625).abs() < 1e-3);
     }
 
-    #[test]
-    fn resection_mask_cuts_the_lower_half_of_the_third_axis() {
-        let size = Extent3d {
-            width: 4,
-            height: 2,
-            depth_or_array_layers: 4,
-        };
-        let data = resection_mask_data(size);
-
-        for z in 0..4 {
-            for y in 0..2 {
-                for x in 0..4 {
-                    let index =
-                        x as usize
-                            + y as usize * size.width as usize
-                            + z as usize * size.width as usize * size.height as usize;
-                    let expected = if z < 2 { 0.0 } else { 1.0 };
-                    assert_eq!(data[index].to_f32(), expected);
-                }
-            }
-        }
-    }
 }
