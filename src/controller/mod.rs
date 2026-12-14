@@ -567,7 +567,7 @@ impl Controller {
                 (content_rect.right() - window_width - 16.0).max(content_rect.left() + 16.0),
                 content_rect.top() + 48.0,
             );
-            egui::Window::new("Resection calculations")
+            let window_response = egui::Window::new("Resection calculations")
                 .open(&mut self.show_resection_metrics)
                 .default_pos(window_pos)
                 .default_width(window_width)
@@ -641,6 +641,14 @@ impl Controller {
                         }
                     }
                 });
+            if window_response.is_some_and(|response| {
+                ui.input(|input| input.pointer.hover_pos())
+                    .is_some_and(|pointer| response.response.rect.contains(pointer))
+            }) {
+                self.brush_dragging = false;
+                self.brush_drag_started = false;
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
+            }
         }
     }
 
