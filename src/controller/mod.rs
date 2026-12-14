@@ -414,7 +414,10 @@ impl Controller {
             asset.create_empty_mask(gpu, Some(target_volume));
         }
 
-
+        if let Some(mask_index) = self.mask_widget.take_delete_requested() {
+            asset.delete_mask(mask_index, &mut self.settings);
+        }
+        
         let viewport = CentralPanel::no_frame().show(ui, |ui| {
             if asset.volumes.is_empty() && asset.line.is_none() && !FileStage::loading() {
                 ui.painter().text(

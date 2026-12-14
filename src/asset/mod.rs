@@ -27,7 +27,10 @@ use crate::{
         resection_metrics::ResectionMetrics, volume_fraction::VolumeFractionBuffer,
         volume_mask::VolumeMaskBuffer,
     },
-    controller::{settings::RenderMode, Controller},
+    controller::{
+        settings::{RenderMode, Settings},
+        Controller,
+    },
     file::FileStage,
     gpu::Gpu,
 };
@@ -151,6 +154,31 @@ impl Asset {
         // Notify the application that the assets have changed.
         self.changed = true;
 
+        true
+    }
+
+    pub fn delete_mask(&mut self, index: usize, settings: &mut Settings) -> bool {
+        if index == 0
+            || index >= self.masks.len()
+            || self.masks[index].settings().name == "None"
+        {
+            return false;
+        }
+
+        self.masks.remove(index);
+
+        for volume in &mut self.volumes {
+            let assigned = &mut volume.settings_mut().mask;
+            if *assigned == index {
+                *assigned = 0;
+                settings.erase_brush = false;
+            } else if *assigned > index {
+                *assigned -= 1;
+            }
+        }
+
+        self.resection_metrics.clear();
+        self.changed = true;
         true
     }
 

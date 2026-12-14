@@ -277,6 +277,10 @@ impl ResectionMetrics {
         }
         values_with_statuses(values, references.statuses)
     }
+
+    pub fn clear(&mut self) {
+        self.masks.clear();
+    }
 }
 
 impl MaskMetrics {

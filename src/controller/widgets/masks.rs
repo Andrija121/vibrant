@@ -21,6 +21,7 @@ pub struct MasksWidget {
     changed: bool,
     selected_volume_id: Option<u64>,
     create_requested: Option<usize>,
+    delete_requested: Option<usize>,
 }
 
 impl Tracked for MasksWidget {
@@ -36,6 +37,10 @@ impl MasksWidget {
 
     pub fn take_create_requested(&mut self) -> Option<usize> {
         self.create_requested.take()
+    }
+
+    pub fn take_delete_requested(&mut self) -> Option<usize> {
+        self.delete_requested.take()
     }
 
     pub fn show(
@@ -85,7 +90,8 @@ impl MasksWidget {
 
         let mut masks = masks
             .iter_mut()
-            .filter(|mask| mask.settings().name != "None")
+            .enumerate()
+            .filter(|(_, mask)| mask.settings().name != "None")
             .collect_vec();
 
         if masks.is_empty() {
@@ -97,10 +103,10 @@ impl MasksWidget {
 
         let open = masks
             .iter()
-            .map(|mask| ui.is_new(&mask.settings().name))
+            .map(|(_, mask)| ui.is_new(&mask.settings().name))
             .collect_vec();
 
-        for (mask, open) in zip(masks.iter_mut(), open) {
+        for ((index, mask), open) in zip(masks.iter_mut(), open) {
             let is_resection = mask.is_resection();
             let settings = mask.settings_mut();
 
@@ -115,6 +121,9 @@ impl MasksWidget {
                         self.track();
                     }
                     ui.toggle_inverted(&mut settings.inverted).track(self);
+                    if ui.delete().track(self).clicked() {
+                        self.delete_requested = Some(*index);
+                    }
                     ui.toggle_visible(&mut settings.visible).track(self);
                 });
             });
