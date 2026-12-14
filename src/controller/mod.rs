@@ -366,13 +366,6 @@ impl Controller {
                     );
                 }
 
-                // Show the live 3D coordinates in the top toolbar
-                if let Some(p) = self.mouse_world {
-                    ui.separator();
-                    ui.label(format!("Cursor 3D: ({:.1}, {:.1}, {:.1})", p.x, p.y, p.z))
-                        .on_hover_text("3D world-space position under the mouse cursor");
-                }
-
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     status.show(ui);
                 });
@@ -417,7 +410,7 @@ impl Controller {
         if let Some(mask_index) = self.mask_widget.take_delete_requested() {
             asset.delete_mask(mask_index, &mut self.settings);
         }
-        
+
         let viewport = CentralPanel::no_frame().show(ui, |ui| {
             if asset.volumes.is_empty() && asset.line.is_none() && !FileStage::loading() {
                 ui.painter().text(
