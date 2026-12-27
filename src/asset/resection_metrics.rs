@@ -37,7 +37,7 @@ pub struct ResectionMetrics {
     layout: BindGroupLayout,
     mask_pipeline: ComputePipeline,
     total_pipeline: ComputePipeline,
-    masks: HashMap<usize, MaskMetrics>,
+    masks: HashMap<u64, MaskMetrics>,
 }
 
 struct MaskMetrics {
@@ -57,7 +57,7 @@ struct MaskMetrics {
 
 #[derive(Clone, PartialEq, Eq)]
 struct MetricKey {
-    mask_index: usize,
+    target_id: u64,
     revision: u64,
     size: UVec3,
     references: Vec<RoleKey>,
@@ -179,13 +179,13 @@ impl ResectionMetrics {
     pub fn update(
         &mut self,
         gpu: &Gpu,
-        mask_index: usize,
+        target_id: u64,
         mask: &VolumeMaskBuffer,
         all_masks: &[VolumeMaskBuffer],
     ) -> bool {
-        let references = resolve_references(mask_index, mask, all_masks);
+        let references = resolve_references(mask, all_masks);
         let key = MetricKey {
-            mask_index,
+            target_id,
             revision: mask.revision(),
             size: mask.voxel_size(),
             references: references.signature.clone(),
@@ -198,7 +198,7 @@ impl ResectionMetrics {
             masks,
         } = self;
         masks
-            .entry(mask_index)
+            .entry(target_id)
             .or_insert_with(|| MaskMetrics::new(gpu))
             .update(
                 gpu,
@@ -213,16 +213,16 @@ impl ResectionMetrics {
 
     pub fn values(
         &self,
-        mask_index: usize,
+        target_id: u64,
         mask: &VolumeMaskBuffer,
         all_masks: &[VolumeMaskBuffer],
     ) -> MaskMetricValues {
-        let references = resolve_references(mask_index, mask, all_masks);
-        let Some(metrics) = self.masks.get(&mask_index) else {
+        let references = resolve_references(mask, all_masks);
+        let Some(metrics) = self.masks.get(&target_id) else {
             return values_with_statuses(MaskMetricValues::default(), references.statuses);
         };
         let key = MetricKey {
-            mask_index,
+            target_id,
             revision: mask.revision(),
             size: mask.voxel_size(),
             references: references.signature,
@@ -280,6 +280,11 @@ impl ResectionMetrics {
 
     pub fn clear(&mut self) {
         self.masks.clear();
+    }
+
+    pub fn retain_targets(&mut self, target_ids: &[u64]) {
+        self.masks
+            .retain(|target_id, _| target_ids.contains(target_id));
     }
 }
 
@@ -422,10 +427,22 @@ impl MaskMetrics {
         let current_view = view(mask.texture());
         let initial_view = view(
             mask.initial_texture()
-                .expect("resection masks retain their initial texture"),
+                .expect("resection layers retain their initial texture"),
         );
-        let tumor_view = view(tumor.map_or(mask.texture(), |reference| reference.mask.texture()));
-        let brain_view = view(brain.map_or(mask.texture(), |reference| reference.mask.texture()));
+        let tumor_texture = tumor.map_or(mask.texture(), |reference| {
+            reference
+                .mask
+                .initial_texture()
+                .unwrap_or_else(|| reference.mask.texture())
+        });
+        let brain_texture = brain.map_or(mask.texture(), |reference| {
+            reference
+                .mask
+                .initial_texture()
+                .unwrap_or_else(|| reference.mask.texture())
+        });
+        let tumor_view = view(tumor_texture);
+        let brain_view = view(brain_texture);
         let critical_view = self
             .critical_distance
             .as_ref()
@@ -577,27 +594,18 @@ fn storage_layout_entry(binding: u32) -> BindGroupLayoutEntry {
 }
 
 fn resolve_references<'a>(
-    target_index: usize,
     target: &VolumeMaskBuffer,
     masks: &'a [VolumeMaskBuffer],
 ) -> RoleResolution<'a> {
     let tumor = resolve_role(
         MaskCalculationRole::Tumor,
-        target_index,
         target,
         masks,
         "tumor segmentation",
     );
-    let brain = resolve_role(
-        MaskCalculationRole::Brain,
-        target_index,
-        target,
-        masks,
-        "brain mask",
-    );
+    let brain = resolve_role(MaskCalculationRole::Brain, target, masks, "brain mask");
     let critical = resolve_role(
         MaskCalculationRole::CriticalStructure,
-        target_index,
         target,
         masks,
         "critical-structure mask",
@@ -626,7 +634,6 @@ struct ResolvedRole<'a> {
 
 fn resolve_role<'a>(
     role: MaskCalculationRole,
-    target_index: usize,
     target: &VolumeMaskBuffer,
     masks: &'a [VolumeMaskBuffer],
     label: &str,
@@ -634,11 +641,7 @@ fn resolve_role<'a>(
     let candidates = masks
         .iter()
         .enumerate()
-        .filter(|(index, mask)| {
-            *index != target_index
-                && !mask.is_resection()
-                && mask.settings().calculation_role == role
-        })
+        .filter(|(_, mask)| mask.settings().calculation_role == role)
         .collect::<Vec<_>>();
     let signature = candidates
         .iter()
@@ -666,7 +669,7 @@ fn resolve_role<'a>(
             selection: None,
             signature,
             status: Some(format!(
-                "Only one aligned {label} can be assigned to this resection mask."
+                "Only one aligned {label} can be assigned to this volume."
             )),
         };
     }
@@ -675,7 +678,7 @@ fn resolve_role<'a>(
             selection: None,
             signature,
             status: Some(format!(
-                "The {label} must have the same voxel grid and affine as this resection mask."
+                "The {label} must have the same voxel grid and affine as this volume."
             )),
         };
     }
@@ -732,8 +735,7 @@ fn voxel_volume_cm3(world_to_texture: glam::Mat4, size: UVec3) -> f32 {
 }
 
 fn eor_percent(removed_tumor_voxels: f32, total_tumor_voxels: f32) -> Option<f32> {
-    (total_tumor_voxels > 0.0)
-        .then(|| removed_tumor_voxels / total_tumor_voxels * 100.0)
+    (total_tumor_voxels > 0.0).then(|| removed_tumor_voxels / total_tumor_voxels * 100.0)
 }
 
 fn critical_distance_field(mask: &VolumeMaskBuffer) -> Result<Vec<f32>, String> {
@@ -741,7 +743,7 @@ fn critical_distance_field(mask: &VolumeMaskBuffer) -> Result<Vec<f32>, String> 
     let sdf = mask.settings().sdf;
     let inside_positive = mask.settings().sdf_inside_positive;
     let seeds = mask
-        .data()
+        .original_data()
         .iter()
         .map(|value| label_inside(value.to_f32(), sdf, inside_positive))
         .collect::<Vec<_>>();

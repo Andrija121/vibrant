@@ -1,4 +1,7 @@
-use std::any::type_name;
+use std::{
+    any::type_name,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use bytemuck::{bytes_of, checked::cast_slice, Pod, Zeroable};
 use glam::{Mat4, UVec3, Vec3};
@@ -12,6 +15,28 @@ use wgpu::{
 use crate::{file::VolumeFile, gpu::Gpu};
 
 const HISTORY_LIMIT: usize = 10;
+static NEXT_MASK_ID: AtomicU64 = AtomicU64::new(0);
+const MASK_COLORS: [[f32; 3]; 8] = [
+    [0.95, 0.25, 0.20],
+    [0.20, 0.65, 0.95],
+    [0.25, 0.80, 0.40],
+    [0.95, 0.65, 0.15],
+    [0.70, 0.35, 0.90],
+    [0.15, 0.75, 0.75],
+    [0.95, 0.35, 0.60],
+    [0.65, 0.75, 0.20],
+];
+
+fn next_mask_id() -> u64 {
+    NEXT_MASK_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+fn default_mask_color(name: &str) -> [f32; 3] {
+    let hash = name.bytes().fold(0usize, |hash, byte| {
+        hash.wrapping_mul(31).wrapping_add(byte as usize)
+    });
+    MASK_COLORS[hash % MASK_COLORS.len()]
+}
 
 fn find_mask_ray_hit(
     data: &[f16],
@@ -97,6 +122,7 @@ fn erase_sphere_data(
     center: Vec3,
     radius: f32,
     sensitivity: f32,
+    erase_target: f32,
 ) -> bool {
     let strength = sensitivity.clamp(0.0, 100.0) / 100.0;
     if strength == 0.0 {
@@ -124,7 +150,9 @@ fn erase_sphere_data(
                     continue;
                 }
 
-                let reduced = f16::from_f32(original.to_f32() * (1.0 - strength));
+                let reduced = f16::from_f32(
+                    original.to_f32() + (erase_target - original.to_f32()) * strength,
+                );
                 if reduced != data[index] {
                     data[index] = reduced;
                     changed = true;
@@ -137,6 +165,7 @@ fn erase_sphere_data(
 
 #[derive(Debug, Clone)]
 pub struct VolumeMaskSettings {
+    pub id: u64,
     pub name: String,
     pub visible: bool,
     pub sdf: bool,
@@ -208,8 +237,8 @@ pub struct VolumeMaskBuffer {
     initial_texture: Option<Texture>,
     //view: TextureView,
     // TODO(MASK-CPU-001): This CPU-side voxel copy is the prototype erase
-    // storage. Replace it with a writable GPU 3D resection mask; retain only
-    // GPU resources and immutable loaded-mask metadata in the final version.
+    // storage. Replace it with a writable GPU 3D mask texture and retain only
+    // GPU resources and immutable initial-mask metadata in the final version.
     voxel_size: UVec3,
     transform: Mat4,
     data: Vec<f16>,
@@ -219,8 +248,8 @@ pub struct VolumeMaskBuffer {
     stroke_snapshot: Option<Vec<f16>>,
     stroke_active: bool,
     revision: u64,
-    is_resection: bool,
     settings: VolumeMaskSettings,
+    transform_buffer: Buffer,
     settings_buffer: Buffer,
 
     binding: BindGroup,
@@ -253,14 +282,16 @@ impl VolumeMaskBuffer {
             cast_slice(&data),
         );
 
+        let name = file.name().to_string();
         let settings = VolumeMaskSettings {
-            name: file.name().to_string(),
+            id: next_mask_id(),
+            color: default_mask_color(&name),
+            name,
             visible: true,
             offset: 0.0,
             width: 0.02,
             inverted: false,
             sdf: file.is_signed(),
-            color: [0.0, 0.0, 0.0],
             sdf_inside_positive: false,
             calculation_role: MaskCalculationRole::Reference,
         };
@@ -272,18 +303,31 @@ impl VolumeMaskBuffer {
             file.size(),
             file.transform(),
             data,
-            false,
+            true,
         )
     }
 
-    // New function
-    // creating empty mask
     pub fn empty(gpu: &Gpu, size: Extent3d, transform: Mat4, name: String) -> Self {
+        Self::filled(gpu, size, transform, name, 0.0, true)
+    }
+
+    pub fn resection(gpu: &Gpu, size: Extent3d, transform: Mat4, name: String) -> Self {
+        Self::filled(gpu, size, transform, name, 1.0, true)
+    }
+
+    fn filled(
+        gpu: &Gpu,
+        size: Extent3d,
+        transform: Mat4,
+        name: String,
+        value: f32,
+        retain_initial: bool,
+    ) -> Self {
         let label = Some(type_name::<Self>());
 
         let voxel_count =
             size.width as usize * size.height as usize * size.depth_or_array_layers as usize;
-        let data = vec![f16::from_f32(1.0); voxel_count];
+        let data = vec![f16::from_f32(value); voxel_count];
         let voxel_size = UVec3::new(size.width, size.height, size.depth_or_array_layers);
 
         let texture = gpu.device().create_texture_with_data(
@@ -302,18 +346,28 @@ impl VolumeMaskBuffer {
             cast_slice(&data),
         );
 
+        let color = default_mask_color(&name);
         let settings = VolumeMaskSettings {
+            id: next_mask_id(),
             name,
             visible: true,
             offset: 0.0,
             width: 0.02,
             inverted: false,
             sdf: false,
-            color: [0.0, 0.0, 0.0],
+            color,
             sdf_inside_positive: false,
             calculation_role: MaskCalculationRole::Reference,
         };
-        Self::from_texture_settings(gpu, texture, settings, voxel_size, transform, data, true)
+        Self::from_texture_settings(
+            gpu,
+            texture,
+            settings,
+            voxel_size,
+            transform,
+            data,
+            retain_initial,
+        )
     }
 
     pub fn size(&self) -> Extent3d {
@@ -330,10 +384,6 @@ impl VolumeMaskBuffer {
 
     pub fn revision(&self) -> u64 {
         self.revision
-    }
-
-    pub fn is_resection(&self) -> bool {
-        self.is_resection
     }
 
     pub fn binding(&self) -> &BindGroup {
@@ -379,6 +429,16 @@ impl VolumeMaskBuffer {
                         },
                         count: None,
                     },
+                    BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility,
+                        ty: BindingType::Buffer {
+                            ty: BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
                 ],
             })
     }
@@ -397,6 +457,10 @@ impl VolumeMaskBuffer {
 
     pub fn data(&self) -> &[f16] {
         &self.data
+    }
+
+    pub fn original_data(&self) -> &[f16] {
+        &self.original_data
     }
 
     pub fn can_undo(&self) -> bool {
@@ -480,7 +544,7 @@ impl VolumeMaskBuffer {
 
     /// Applies one sensitivity-scaled erase to voxels in a spherical region.
     // TODO(MASK-CPU-002): Replace the nested CPU voxel loop and write_texture
-    // upload with a WGSL compute shader operating on the resection texture.
+    // upload with a WGSL compute shader operating on the mask texture.
     pub fn erase_sphere(
         &mut self,
         gpu: &Gpu,
@@ -510,6 +574,15 @@ impl VolumeMaskBuffer {
                 center,
                 radius,
                 sensitivity,
+                if self.settings.sdf {
+                    if self.settings.sdf_inside_positive {
+                        -1.0
+                    } else {
+                        1.0
+                    }
+                } else {
+                    0.0
+                },
             )
         };
         if changed {
@@ -521,13 +594,17 @@ impl VolumeMaskBuffer {
     fn upload(&mut self, gpu: &Gpu) {
         let row_bytes = self.voxel_size.x as usize * size_of::<f16>();
         let bytes_per_row = (row_bytes + 255) & !255;
-        let mut padded = vec![0u8; bytes_per_row * self.voxel_size.y as usize * self.voxel_size.z as usize];
+        let mut padded =
+            vec![0u8; bytes_per_row * self.voxel_size.y as usize * self.voxel_size.z as usize];
 
         for z in 0..self.voxel_size.z as usize {
             for y in 0..self.voxel_size.y as usize {
-                let source_start = (z * self.voxel_size.y as usize + y) * self.voxel_size.x as usize;
+                let source_start =
+                    (z * self.voxel_size.y as usize + y) * self.voxel_size.x as usize;
                 let dest_start = (z * self.voxel_size.y as usize + y) * bytes_per_row;
-                let source_bytes = cast_slice::<f16, u8>(&self.data[source_start..source_start + self.voxel_size.x as usize]);
+                let source_bytes = cast_slice::<f16, u8>(
+                    &self.data[source_start..source_start + self.voxel_size.x as usize],
+                );
                 padded[dest_start..dest_start + source_bytes.len()].copy_from_slice(source_bytes);
             }
         }
@@ -580,6 +657,7 @@ impl VolumeMaskBuffer {
         );
 
         let settings = VolumeMaskSettings {
+            id: next_mask_id(),
             name: "None".to_string(),
             visible: false,
             offset: 0.0,
@@ -601,11 +679,11 @@ impl VolumeMaskBuffer {
         size: UVec3,
         transform: Mat4,
         data: Vec<f16>,
-        is_resection: bool,
+        retain_initial: bool,
     ) -> Self {
         let label = Some(type_name::<Self>());
 
-        let initial_texture = if is_resection {
+        let initial_texture = if retain_initial {
             Some(gpu.device().create_texture_with_data(
                 gpu.queue(),
                 &TextureDescriptor {
@@ -634,6 +712,11 @@ impl VolumeMaskBuffer {
             contents: bytes_of(&settings.to_buffer()),
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
         });
+        let transform_buffer = gpu.device().create_buffer_init(&BufferInitDescriptor {
+            label: Some("volume.mask.transform"),
+            contents: bytes_of(&transform),
+            usage: BufferUsages::UNIFORM,
+        });
 
         let view = texture.create_view(&TextureViewDescriptor::default());
 
@@ -648,6 +731,10 @@ impl VolumeMaskBuffer {
                 BindGroupEntry {
                     binding: 1,
                     resource: settings_buffer.as_entire_binding(),
+                },
+                BindGroupEntry {
+                    binding: 2,
+                    resource: transform_buffer.as_entire_binding(),
                 },
             ],
         });
@@ -665,8 +752,8 @@ impl VolumeMaskBuffer {
             stroke_snapshot: None,
             stroke_active: false,
             revision: 0,
-            is_resection,
             settings,
+            transform_buffer,
             settings_buffer,
             binding,
         }
@@ -679,6 +766,7 @@ impl Drop for VolumeMaskBuffer {
         if let Some(texture) = &self.initial_texture {
             texture.destroy();
         }
+        self.transform_buffer.destroy();
     }
 }
 // Not sure if this is the best place for this test, but it is a good place to start.
@@ -716,6 +804,7 @@ mod tests {
             center,
             0.75,
             25.0,
+            0.0,
         ));
         let index =
             2 + 2 * voxel_size.x as usize + 2 * voxel_size.x as usize * voxel_size.y as usize;
@@ -729,6 +818,7 @@ mod tests {
             center,
             0.75,
             25.0,
+            0.0,
         ));
         assert!((data[index].to_f32() - 0.75).abs() < 1e-3);
 
@@ -741,8 +831,27 @@ mod tests {
             center,
             0.75,
             25.0,
+            0.0,
         ));
         assert!((data[index].to_f32() - 0.5625).abs() < 1e-3);
     }
 
+    #[test]
+    fn signed_distance_brush_moves_voxels_to_the_outside_value() {
+        let voxel_size = UVec3::splat(2);
+        let mut data = vec![f16::from_f32(-1.0); voxel_size.element_product() as usize];
+        let snapshot = data.clone();
+
+        assert!(erase_sphere_data(
+            &mut data,
+            &snapshot,
+            voxel_size,
+            Mat4::IDENTITY,
+            Vec3::splat(0.5),
+            1.0,
+            100.0,
+            1.0,
+        ));
+        assert!(data.iter().all(|value| value.to_f32() == 1.0));
+    }
 }

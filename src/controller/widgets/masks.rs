@@ -6,11 +6,7 @@ use itertools::Itertools;
 use crate::{
     asset::{
         volume_fraction::VolumeFractionBuffer,
-        volume_mask::{
-            MaskCalculationRole,
-            VolumeMaskBuffer,
-            VolumeMaskSettings,
-        },
+        volume_mask::{MaskCalculationRole, VolumeMaskBuffer, VolumeMaskSettings},
     },
     controller::components::UIComponents,
     util::{ResponseExtentions, Tracked},
@@ -85,6 +81,7 @@ impl MasksWidget {
                 }
             });
         });
+        ui.weak("Pair a mask with a volume in the Volumes tab to brush both.");
 
         ui.separator();
 
@@ -107,13 +104,12 @@ impl MasksWidget {
             .collect_vec();
 
         for ((index, mask), open) in zip(masks.iter_mut(), open) {
-            let is_resection = mask.is_resection();
             let settings = mask.settings_mut();
 
             ui.frame(|ui| {
                 let title = settings.name.clone();
                 let response = ui.collapse(title, open, |ui| {
-                    self.show_mask(ui, settings, is_resection);
+                    self.show_mask(ui, settings);
                 });
 
                 ui.inline(&response, |ui| {
@@ -121,8 +117,9 @@ impl MasksWidget {
                         self.track();
                     }
                     ui.toggle_inverted(&mut settings.inverted).track(self);
-                    if ui.delete().track(self).clicked() {
+                    if ui.delete().clicked() {
                         self.delete_requested = Some(*index);
+                        self.track();
                     }
                     ui.toggle_visible(&mut settings.visible).track(self);
                 });
@@ -138,45 +135,34 @@ impl MasksWidget {
         self.changed = false;
     }
 
-    fn show_mask(
-        &mut self,
-        ui: &mut Ui,
-        mask: &mut VolumeMaskSettings,
-        is_resection: bool,
-    ) {
-        if !is_resection {
-            ui.label("Calculation role")
-                .on_hover_text(
-                    "Assign labels used by calculations. Multi-class maps count every non-zero value; make a binary mask for one structure when needed.",
-                );
-            egui::ComboBox::from_id_salt(format!("{}-calculation-role", mask.name))
-                .selected_text(mask.calculation_role.label())
-                .show_ui(ui, |ui| {
-                    for role in [
-                        MaskCalculationRole::Reference,
-                        MaskCalculationRole::Tumor,
-                        MaskCalculationRole::Brain,
-                        MaskCalculationRole::CriticalStructure,
-                    ] {
-                        self.changed |= ui
-                            .selectable_value(
-                                &mut mask.calculation_role,
-                                role,
-                                role.label(),
-                            )
-                            .changed();
-                    }
-                });
+    fn show_mask(&mut self, ui: &mut Ui, mask: &mut VolumeMaskSettings) {
+        ui.label("Calculation role")
+            .on_hover_text(
+                "Assign labels used by calculations. Multi-class maps count every non-zero value; make a binary mask for one structure when needed.",
+            );
+        egui::ComboBox::from_id_salt(format!("{}-calculation-role", mask.name))
+            .selected_text(mask.calculation_role.label())
+            .show_ui(ui, |ui| {
+                for role in [
+                    MaskCalculationRole::Reference,
+                    MaskCalculationRole::Tumor,
+                    MaskCalculationRole::Brain,
+                    MaskCalculationRole::CriticalStructure,
+                ] {
+                    self.changed |= ui
+                        .selectable_value(&mut mask.calculation_role, role, role.label())
+                        .changed();
+                }
+            });
 
-            if mask.sdf && mask.calculation_role != MaskCalculationRole::Reference {
-                self.changed |= ui
-                    .checkbox(
-                        &mut mask.sdf_inside_positive,
-                        "Positive SDF values are inside",
-                    )
-                    .on_hover_text("Turn this off when the segmentation interior is encoded by negative SDF values.")
-                    .changed();
-            }
+        if mask.sdf && mask.calculation_role != MaskCalculationRole::Reference {
+            self.changed |= ui
+                .checkbox(
+                    &mut mask.sdf_inside_positive,
+                    "Positive SDF values are inside",
+                )
+                .on_hover_text("Turn this off when the segmentation interior is encoded by negative SDF values.")
+                .changed();
         }
 
         if !mask.sdf {

@@ -16,6 +16,7 @@ use crate::{
     asset::{
         colormap::{Colormap, ColormapSelection},
         material::{Material, MaterialNode, MaterialPreset},
+        volume_mask::VolumeMaskBuffer,
     },
     file::{Bins, VolumeFile},
     gpu::Gpu,
@@ -77,7 +78,7 @@ pub struct VolumeFractionSettings {
     pub id: u64,
     pub name: String,
     pub visible: bool,
-    pub mask: usize,
+    pub paired_mask_id: Option<u64>,
     pub inverted: bool,
     pub masked: bool,
     pub use_colormap: bool,
@@ -150,6 +151,7 @@ pub struct VolumeFractionSettingsBuffer {
 pub struct VolumeFractionBuffer {
     texture: Texture,
     size: UVec3,
+    resection_mask: VolumeMaskBuffer,
 
     transform: Mat4,
     transform_buffer: Buffer,
@@ -209,11 +211,14 @@ impl VolumeFractionBuffer {
             usage: BufferUsages::UNIFORM,
         });
 
+        let resection_mask =
+            VolumeMaskBuffer::resection(gpu, size, transform, format!("{} resection", file.name()));
+
         let settings = VolumeFractionSettings {
             id: next_volume_id(),
             name: file.name().to_string(),
             visible: true,
-            mask: 0,
+            paired_mask_id: None,
             inverted: false,
             masked: true,
             use_colormap: false,
@@ -284,6 +289,7 @@ impl VolumeFractionBuffer {
         Self {
             texture,
             size: file.size(),
+            resection_mask,
             transform,
             transform_buffer,
             settings,
@@ -302,6 +308,14 @@ impl VolumeFractionBuffer {
 
     pub fn transform(&self) -> Mat4 {
         self.transform
+    }
+
+    pub fn resection_mask(&self) -> &VolumeMaskBuffer {
+        &self.resection_mask
+    }
+
+    pub fn resection_mask_mut(&mut self) -> &mut VolumeMaskBuffer {
+        &mut self.resection_mask
     }
 
     pub fn settings(&self) -> &VolumeFractionSettings {

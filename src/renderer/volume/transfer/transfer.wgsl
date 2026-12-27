@@ -40,14 +40,17 @@ struct MaskSettings {
 @group(0) @binding(0) var ABSORPTION: texture_storage_3d<r32uint, read_write>;
 @group(0) @binding(1) var SCATTERING: texture_storage_3d<r32uint, read_write>;
 @group(0) @binding(2) var PROPERTIES: texture_storage_3d<r32uint, read_write>;
+@group(0) @binding(3) var<uniform> OUTPUT_TO_WORLD: mat4x4<f32>;
 
 @group(1) @binding(0) var FRACTION: texture_3d<f32>;
 @group(1) @binding(1) var SAMPLER: sampler;
+@group(1) @binding(2) var<uniform> WORLD_TO_VOLUME: mat4x4<f32>;
 @group(1) @binding(3) var<uniform> MATERIAL: Material;
 @group(1) @binding(4) var COLORMAP: texture_3d<f32>;
 
 @group(2) @binding(0) var MASK: texture_3d<f32>;
 @group(2) @binding(1) var<uniform> MASK_SETTINGS: MaskSettings;
+@group(2) @binding(2) var<uniform> WORLD_TO_RESECTION: mat4x4<f32>;
 
 @group(3) @binding(0) var<uniform> CROP: CropSettings;
 
@@ -80,8 +83,14 @@ fn main(@builtin(global_invocation_id) voxel: vec3<u32>) {
         -CROP.spherical.w, CROP.spherical.w,
         0.5 - CROP.spherical.z + CROP.spherical.w - voxel_distance);
 
-    let uv = center;
-    var fraction = textureSampleLevel(FRACTION, SAMPLER, uv, 0.0).x;
+    let world = OUTPUT_TO_WORLD * vec4<f32>(center, 1.0);
+    let volume_uv = (WORLD_TO_VOLUME * vec4<f32>(world.xyz, 1.0)).xyz;
+    let resection_uv = (WORLD_TO_RESECTION * vec4<f32>(world.xyz, 1.0)).xyz;
+    if any(volume_uv < vec3<f32>(0.0)) || any(volume_uv >= vec3<f32>(1.0)) {
+        return;
+    }
+
+    var fraction = textureSampleLevel(FRACTION, SAMPLER, volume_uv, 0.0).x;
     if (bool(MATERIAL.inverted) && fraction != 0.0) { fraction = 1.0 - fraction; }
 
     // Absorption/scattering for this voxel's intensity, interpolated across the
@@ -108,21 +117,11 @@ fn main(@builtin(global_invocation_id) voxel: vec3<u32>) {
     absorption *= opacity;
     scattering *= opacity;
 
-    let mask_val = get_mask(uv);
+    let mask_val = get_mask(resection_uv);
     let attenuation = mask_val * voxel_distance_transform;
 
-    // Tint the active mask region (0.0 when color is black; erased/outside stays transparent).
-    var mask_tint = 0.0;
-    if bool(MASK_SETTINGS.visible) && bool(MATERIAL.masked) {
-        mask_tint = mask_val * MASK_SETTINGS.color.a * 0.7;
-    }
-
-    let density_scale = max(brightness(absorption + scattering), 0.15 * mask_tint);
-    let tint_absorption = (vec3<f32>(1.0) - MASK_SETTINGS.color.rgb) * density_scale;
-    let tint_scattering = MASK_SETTINGS.color.rgb * density_scale;
-
-    absorption = mix(absorption, tint_absorption, mask_tint) * attenuation;
-    scattering = mix(scattering, tint_scattering, mask_tint) * attenuation;
+    absorption *= attenuation;
+    scattering *= attenuation;
 
     // Weight ior by density so empty materials (air) don't dilute the average.
     let density = brightness(absorption + scattering);

@@ -13,6 +13,7 @@ use crate::{
 pub struct VolumeTransferPipeline {
     clear: Lazy<ComputePipeline>,
     transfer: Lazy<ComputePipeline>,
+    overlay: Lazy<ComputePipeline>,
     copy: Lazy<ComputePipeline>,
     mipmap: Lazy<ComputePipeline>,
 }
@@ -37,6 +38,16 @@ impl VolumeTransferPipeline {
                         &CropBuffer::layout(gpu),
                     ]),
                     &gpu.shader("renderer/volume/transfer/transfer.wgsl"),
+                )
+            }),
+            overlay: gpu.lazy("VolumeMaskOverlayPipeline", move |gpu| {
+                gpu.compute(
+                    "VolumeMaskOverlayPipeline",
+                    &gpu.pipeline_layout(&[
+                        &PhysicalVolume::layout_transfer(gpu),
+                        &VolumeMaskBuffer::layout(gpu),
+                    ]),
+                    &gpu.shader("renderer/volume/transfer/overlay.wgsl"),
                 )
             }),
             copy: gpu.lazy("VolumeCopyPipeline", move |gpu| {
@@ -71,9 +82,8 @@ impl VolumeTransferPipeline {
         self.finalize(cmd, volume);
     }
 
-    /// Clears the `r32uint` accumulation textures and adds every visible volume
-    /// fraction into them. After this, `LineDepositPipeline` can read-modify-write
-    /// more density in before [`Self::finalize`] resolves it.
+    /// Clears the `r32uint` accumulation textures, adds visible volumes and
+    /// colored mask overlays, then leaves line density for `LineDepositPipeline`.
     pub fn begin(
         &self,
         cmd: &mut CommandEncoder,
@@ -96,8 +106,18 @@ impl VolumeTransferPipeline {
         pass.set_pipeline(&self.transfer);
         for fraction in fractions.iter().filter(|x| x.settings().visible) {
             pass.set_bind_group(1, fraction.binding(), &[]);
-            pass.set_bind_group(2, masks[fraction.settings().mask].binding(), &[]);
+            pass.set_bind_group(2, fraction.resection_mask().binding(), &[]);
             pass.dispatch_workgroups(n_workgroups.x, n_workgroups.y, n_workgroups.z);
+        }
+
+        pass.set_pipeline(&self.overlay);
+        if fractions.iter().any(|fraction| fraction.settings().visible) {
+            for mask in masks.iter().filter(|mask| {
+                mask.settings().visible && mask.settings().color.iter().any(|color| *color > 0.0)
+            }) {
+                pass.set_bind_group(1, mask.binding(), &[]);
+                pass.dispatch_workgroups(n_workgroups.x, n_workgroups.y, n_workgroups.z);
+            }
         }
     }
 

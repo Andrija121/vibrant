@@ -27,7 +27,12 @@ use crate::controller::widgets::{
     crop::CropWidget, masks::MasksWidget, rendering::RenderingWidget,
     tractography::TractographyWidget, volumes::VolumesWidget,
 };
-use crate::{asset::Asset, file::FileStage, gpu::{warmup, Gpu}, surface::accumulate::AccumulationStatus}; //gpu::{warmup, Gpu}
+use crate::{
+    asset::Asset,
+    file::FileStage,
+    gpu::{warmup, Gpu},
+    surface::accumulate::AccumulationStatus,
+}; //gpu::{warmup, Gpu}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 enum Tab {
@@ -134,7 +139,8 @@ impl egui_dock::TabViewer for ControllerTabViewer<'_> {
                 );
             }
             Tab::Masks => {
-                self.mask_widget.show(ui, &self.asset.volumes, &mut self.asset.masks);
+                self.mask_widget
+                    .show(ui, &self.asset.volumes, &mut self.asset.masks);
             }
             Tab::Tractography => {
                 self.tractography_widget
@@ -301,7 +307,7 @@ impl Controller {
     pub fn ui(
         &mut self,
         ui: &mut Ui,
-        gpu: &Gpu,  //new line
+        gpu: &Gpu, //new line
         asset: &mut Asset,
         scale: f32,
         hdr_headroom_limit: Option<f32>,
@@ -402,13 +408,12 @@ impl Controller {
                     .show_inside(ui, &mut viewer);
             });
 
-
         if let Some(target_volume) = self.mask_widget.take_create_requested() {
             asset.create_empty_mask(gpu, Some(target_volume));
         }
 
         if let Some(mask_index) = self.mask_widget.take_delete_requested() {
-            asset.delete_mask(mask_index, &mut self.settings);
+            asset.delete_mask(mask_index);
         }
 
         let viewport = CentralPanel::no_frame().show(ui, |ui| {
@@ -423,8 +428,7 @@ impl Controller {
             }
 
             if FileStage::loading() {
-                let rect =
-                    Rect::from_center_size(ui.max_rect().center(), egui::Vec2::splat(48.0));
+                let rect = Rect::from_center_size(ui.max_rect().center(), egui::Vec2::splat(48.0));
                 egui::Spinner::new().size(32.0).paint_at(ui, rect);
             }
 
@@ -455,8 +459,9 @@ impl Controller {
                     let ndc_x = 2.0 * (pointer.x - viewport.response.rect.min.x)
                         / viewport.response.rect.width()
                         - 1.0;
-                    let ndc_y = 1.0 - 2.0 * (pointer.y - viewport.response.rect.min.y)
-                        / viewport.response.rect.height();
+                    let ndc_y = 1.0
+                        - 2.0 * (pointer.y - viewport.response.rect.min.y)
+                            / viewport.response.rect.height();
 
                     let view_near = self.camera.projection().inverse()
                         * glam::Vec4::new(ndc_x, ndc_y, 0.0, 1.0);
@@ -478,8 +483,7 @@ impl Controller {
                         }
                     }
 
-                    ui.ctx()
-                        .set_cursor_icon(egui::CursorIcon::None);
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::None);
 
                     let brush_radius_pixels = self.settings.brush_radius
                         * viewport.response.rect.height()
@@ -533,26 +537,17 @@ impl Controller {
         };
 
         if self.show_resection_metrics {
-            let mask_calculations = asset
-                .masks
+            let volume_calculations = asset
+                .volumes
                 .iter()
-                .enumerate()
-                .filter(|(_, mask)| mask.is_resection())
-                .map(|(mask_index, mask)| {
-                    let volume_name = asset
-                        .volumes
-                        .iter()
-                        .find(|volume| volume.settings().mask == mask_index)
-                        .map(|volume| volume.settings().name.clone());
-                    let label = volume_name.map_or_else(
-                        || mask.settings().name.clone(),
-                        |volume_name| format!("{volume_name} · {}", mask.settings().name),
-                    );
+                .map(|volume| {
                     (
-                        label,
-                        asset
-                            .resection_metrics
-                            .values(mask_index, mask, &asset.masks),
+                        volume.settings().name.clone(),
+                        asset.resection_metrics.values(
+                            volume.settings().id,
+                            volume.resection_mask(),
+                            &asset.masks,
+                        ),
                     )
                 })
                 .collect::<Vec<_>>();
@@ -563,7 +558,7 @@ impl Controller {
                 (content_rect.right() - window_width - 16.0).max(content_rect.left() + 16.0),
                 content_rect.top() + 48.0,
             );
-            let window_response = egui::Window::new("Resection calculations")
+            let window_response = egui::Window::new("Volume resection calculations")
                 .open(&mut self.show_resection_metrics)
                 .default_pos(window_pos)
                 .default_width(window_width)
@@ -572,12 +567,12 @@ impl Controller {
                     ui.weak(
                         "Prototype estimates; depend on correctly aligned labels and are not clinically validated.",
                     );
-                    if mask_calculations.is_empty() {
-                        ui.weak("Create an empty mask to track brush removal.");
+                    if volume_calculations.is_empty() {
+                        ui.weak("Load a volume to see brush-removal calculations.");
                     } else {
-                        for (label, metrics) in &mask_calculations {
+                        for (label, metrics) in &volume_calculations {
                             ui.strong(label);
-                            ui.weak("Brush removal since this mask was created; each mask uses its own voxel spacing.");
+                            ui.weak("Volume removed since loading; measurements use this volume's voxel spacing.");
                             egui::Grid::new(format!("ResectionCalculationValues-{label}"))
                                 .num_columns(2)
                                 .show(ui, |ui| {

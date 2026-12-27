@@ -1,4 +1,4 @@
-use std::iter::zip;
+use std::{collections::HashMap, iter::zip};
 
 use egui::{ComboBox, Grid, ScrollArea, Ui};
 use itertools::Itertools;
@@ -6,8 +6,7 @@ use strum::IntoEnumIterator;
 
 use crate::{
     asset::{
-        colormap::ColormapSelection,
-        volume_fraction::{VolumeFractionBuffer, VolumeFractionSettings},
+        colormap::ColormapSelection, volume_fraction::VolumeFractionBuffer,
         volume_mask::VolumeMaskBuffer,
     },
     controller::{
@@ -22,7 +21,7 @@ use crate::{
 pub struct VolumesWidget {
     transfer: TransferFunctionEditor,
     changed: bool,
-    // The active volume's assigned mask is edited by the erase brush.
+    // The active volume's resection layer is edited by the erase brush.
     selected_volume: Option<u64>,
 }
 
@@ -83,37 +82,45 @@ impl VolumesWidget {
             .iter()
             .map(|volume| ui.is_new(&volume.settings().name))
             .collect_vec();
+        let mut mask_owners = volumes
+            .iter()
+            .filter_map(|volume| {
+                volume
+                    .settings()
+                    .paired_mask_id
+                    .map(|mask_id| (mask_id, volume.settings().id))
+            })
+            .collect::<HashMap<_, _>>();
 
         ScrollArea::new([false, true]).show(ui, |ui| {
             for (index, (volume, open)) in zip(volumes.iter_mut(), open).enumerate() {
-                let volume = volume.settings_mut();
-                if self.selected_volume.is_none() && volume.visible {
-                    self.selected_volume = Some(volume.id);
+                let volume_id = volume.settings().id;
+                let previous_mask_id = volume.settings().paired_mask_id;
+                if self.selected_volume.is_none() && volume.settings().visible {
+                    self.selected_volume = Some(volume_id);
                 }
 
                 ui.frame(|ui| {
-                    let title = volume.name.clone();
+                    let title = volume.settings().name.clone();
                     let response = ui.collapse(title, open, |ui| {
-                        self.show_volume(ui, gpu, settings, volume, masks);
+                        self.show_volume(ui, gpu, settings, volume, masks, &mask_owners);
                     });
 
-                    if response.clicked() && volume.visible {
-                        self.selected_volume = Some(volume.id);
+                    if response.clicked() && volume.settings().visible {
+                        self.selected_volume = Some(volume_id);
                     }
 
                     ui.inline(&response, |ui| {
+                        let volume = volume.settings_mut();
                         let is_erase_target = self.selected_volume == Some(volume.id);
-                        let has_mask = masks
-                            .get(volume.mask)
-                            .is_some_and(|mask| mask.settings().name != "None");
-                        ui.add_enabled_ui(volume.visible && has_mask, |ui| {
+                        ui.add_enabled_ui(volume.visible, |ui| {
                             let brush_selected = settings.erase_brush && is_erase_target;
                             if ui
                                 .selectable_label(brush_selected, icons::regular::ERASER)
                                 .on_hover_text(if brush_selected {
                                     "Disable the brush (Ctrl+Shift)"
                                 } else {
-                                    "Select this volume's mask and enable the brush (Ctrl+Shift)"
+                                    "Select this volume; brush edits it and its paired mask (Ctrl+Shift)"
                                 })
                                 .clicked()
                             {
@@ -131,6 +138,18 @@ impl VolumesWidget {
                         ui.toggle_visible(&mut volume.visible).track(self);
                     });
                 });
+
+                let current_mask_id = volume.settings().paired_mask_id;
+                if previous_mask_id != current_mask_id {
+                    if let Some(mask_id) = previous_mask_id {
+                        if mask_owners.get(&mask_id) == Some(&volume_id) {
+                            mask_owners.remove(&mask_id);
+                        }
+                    }
+                    if let Some(mask_id) = current_mask_id {
+                        mask_owners.insert(mask_id, volume_id);
+                    }
+                }
             }
         });
 
@@ -155,23 +174,14 @@ impl VolumesWidget {
         self.changed = false;
     }
 
-    pub fn erase_mask_index(
-        &self,
-        volumes: &[VolumeFractionBuffer],
-    ) -> Option<usize> {
+    pub fn brush_volume_index(&self, volumes: &[VolumeFractionBuffer]) -> Option<usize> {
         let selected = self.selected_volume?;
         volumes
             .iter()
-            .find(|volume| {
-                volume.settings().id == selected && volume.settings().visible
-            })
-            .map(|volume| volume.settings().mask)
+            .position(|volume| volume.settings().id == selected && volume.settings().visible)
     }
 
-    pub fn active_volume_index(
-        &self,
-        volumes: &[VolumeFractionBuffer],
-    ) -> Option<usize> {
+    pub fn active_volume_index(&self, volumes: &[VolumeFractionBuffer]) -> Option<usize> {
         let selected = self.selected_volume;
         volumes
             .iter()
@@ -191,19 +201,13 @@ impl VolumesWidget {
         ui: &mut Ui,
         gpu: &Gpu,
         settings: &mut Settings,
-        volume: &mut VolumeFractionSettings,
+        volume: &mut VolumeFractionBuffer,
         masks: &mut [VolumeMaskBuffer],
+        mask_owners: &HashMap<u64, u64>,
     ) {
-        let volume_id = volume.id;
-        if settings.erase_brush
-            && self.selected_volume == Some(volume_id)
-            && !masks
-                .get(volume.mask)
-                .is_some_and(|mask| mask.settings().name != "None")
-        {
-            settings.erase_brush = false;
-        }
-        self.transfer.show(ui, volume);
+        let volume_id = volume.settings().id;
+        let volume_settings = volume.settings_mut();
+        self.transfer.show(ui, volume_settings);
         self.changed |= self.transfer.changed();
 
         ui.separator();
@@ -217,40 +221,47 @@ impl VolumesWidget {
                      so you can fade a volume in or out without re-editing \
                      every stop.",
                 );
-                ui.slider(&mut volume.opacity, 0.0..=1.0).track(self);
+                ui.slider(&mut volume_settings.opacity, 0.0..=1.0)
+                    .track(self);
                 ui.end_row();
 
-                ui.label("Mask").on_hover_text(
-                    "Restrict this volume to a region of interest using a mask \
-                     from the Masks tab.",
-                );
-                ui.horizontal(|ui| {
-                    ComboBox::from_id_salt("VolumeMask")
-                        .selected_text(masks[volume.mask].settings().name.clone())
-                        .width(ui.available_width())
-                        .show_ui(ui, |ui| {
-                            for (index, mask) in masks.iter().enumerate() {
-                                let response = ui.selectable_value(
-                                    &mut volume.mask,
-                                    index,
-                                    mask.settings().name.clone(),
-                                );
-                                if response.changed() {
-                                    self.selected_volume = Some(volume_id);
-                                    if mask.settings().name == "None" {
-                                        settings.erase_brush = false;
-                                    }
-                                }
-                                response.track(self);
-                            }
-                        })
-                        .response
-                        .on_hover_text(
-                            "One mask is applied to this volume. It clips/attenuates the volume; \
-                             it does not colorize or overlay a segmentation. Masks must be \
-                             assigned here manually.",
-                        );
-                });
+                ui.label("Brush mask")
+                    .on_hover_text("Each brush stroke edits this mask and the selected volume.");
+                let paired_mask_id = volume_settings.paired_mask_id;
+                let paired_mask_name = paired_mask_id
+                    .and_then(|id| masks.iter().find(|mask| mask.settings().id == id))
+                    .map(|mask| mask.settings().name.as_str())
+                    .unwrap_or("None");
+                let mut pairing_changed = false;
+                egui::ComboBox::from_id_salt(format!("{}_BrushMask", volume_settings.name))
+                    .width(ui.available_width())
+                    .selected_text(paired_mask_name)
+                    .show_ui(ui, |ui| {
+                        pairing_changed |= ui
+                            .selectable_value(&mut volume_settings.paired_mask_id, None, "None")
+                            .changed();
+                        for mask in masks.iter().filter(|mask| mask.settings().name != "None") {
+                            let id = mask.settings().id;
+                            let paired_elsewhere = mask_owners
+                                .get(&id)
+                                .is_some_and(|owner| *owner != volume_id);
+                            let label = if paired_elsewhere {
+                                format!("{} (already paired)", mask.settings().name)
+                            } else {
+                                mask.settings().name.clone()
+                            };
+                            ui.add_enabled_ui(!paired_elsewhere, |ui| {
+                                pairing_changed |= ui
+                                    .selectable_value(
+                                        &mut volume_settings.paired_mask_id,
+                                        Some(id),
+                                        label,
+                                    )
+                                    .changed();
+                            });
+                        }
+                    });
+                self.changed |= pairing_changed;
                 ui.end_row();
 
                 ui.label("Colormap").on_hover_text(
@@ -259,16 +270,16 @@ impl VolumesWidget {
                      function and lighting.",
                 );
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut volume.use_colormap, "")
+                    ui.checkbox(&mut volume_settings.use_colormap, "")
                         .on_hover_text("Turn the colormap on or off for this volume.")
                         .track(self);
-                    ComboBox::from_id_salt(format!("{}_VolumeColormap", volume.name))
+                    ComboBox::from_id_salt(format!("{}_VolumeColormap", volume_settings.name))
                         .width(ui.available_width())
-                        .selected_text(format!("{:?}", volume.colormap))
+                        .selected_text(format!("{:?}", volume_settings.colormap))
                         .show_ui(ui, |ui| {
                             for map in ColormapSelection::iter() {
                                 ui.selectable_value(
-                                    &mut volume.colormap,
+                                    &mut volume_settings.colormap,
                                     map,
                                     format!("{:?}", map),
                                 )
@@ -283,13 +294,42 @@ impl VolumesWidget {
         if self.selected_volume == Some(volume_id) {
             ui.collapse("Brush tools", false, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("History");
-                    if let Some(mask) = masks.get_mut(volume.mask) {
-                        let editable = mask.settings().name != "None";
-                        ui.add_enabled_ui(editable, |ui| {
+                    ui.label("Volume history");
+                    let resection = volume.resection_mask_mut();
+                    if ui
+                        .add_enabled(resection.can_undo(), egui::Button::new("Undo"))
+                        .on_hover_text("Undo the last volume-removal stroke")
+                        .clicked()
+                        && resection.undo(gpu)
+                    {
+                        self.track();
+                    }
+                    if ui
+                        .add_enabled(resection.can_redo(), egui::Button::new("Redo"))
+                        .on_hover_text("Redo the last undone volume-removal stroke")
+                        .clicked()
+                        && resection.redo(gpu)
+                    {
+                        self.track();
+                    }
+                    if ui
+                        .add_enabled(resection.can_reset(), egui::Button::new("Reset"))
+                        .on_hover_text("Restore this volume to its original state")
+                        .clicked()
+                        && resection.reset(gpu)
+                    {
+                        self.track();
+                    }
+                });
+
+                if let Some(mask_id) = volume.settings().paired_mask_id {
+                    if let Some(mask) = masks.iter_mut().find(|mask| mask.settings().id == mask_id)
+                    {
+                        ui.horizontal(|ui| {
+                            ui.label("Mask history");
                             if ui
                                 .add_enabled(mask.can_undo(), egui::Button::new("Undo"))
-                                .on_hover_text("Undo the last erase stroke")
+                                .on_hover_text("Undo the last stroke on the paired mask")
                                 .clicked()
                                 && mask.undo(gpu)
                             {
@@ -297,7 +337,7 @@ impl VolumesWidget {
                             }
                             if ui
                                 .add_enabled(mask.can_redo(), egui::Button::new("Redo"))
-                                .on_hover_text("Redo the last undone erase stroke")
+                                .on_hover_text("Redo the last undone paired-mask stroke")
                                 .clicked()
                                 && mask.redo(gpu)
                             {
@@ -305,17 +345,15 @@ impl VolumesWidget {
                             }
                             if ui
                                 .add_enabled(mask.can_reset(), egui::Button::new("Reset"))
-                                .on_hover_text("Restore this mask to its original state")
+                                .on_hover_text("Restore the paired mask to its original state")
                                 .clicked()
                                 && mask.reset(gpu)
                             {
                                 self.track();
                             }
                         });
-                    } else {
-                        ui.weak("No mask assigned");
                     }
-                });
+                }
 
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Radius");
@@ -350,7 +388,6 @@ impl VolumesWidget {
                     ui.label(format!("{:.0}%", settings.brush_sensitivity));
                 });
             });
-
         }
     }
 }

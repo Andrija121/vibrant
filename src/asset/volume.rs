@@ -208,6 +208,10 @@ impl PhysicalVolume {
                     binding: 2,
                     resource: BindingResource::TextureView(&properties_u32_view),
                 },
+                BindGroupEntry {
+                    binding: 3,
+                    resource: transform_inverse.as_entire_binding(),
+                },
             ],
         });
 
@@ -554,6 +558,16 @@ impl PhysicalVolume {
                         binding: 2,
                         visibility,
                         ty: Self::binding_type_readwrite(),
+                        count: None,
+                    },
+                    BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: ShaderStages::COMPUTE,
+                        ty: BindingType::Buffer {
+                            ty: BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
                         count: None,
                     },
                 ],

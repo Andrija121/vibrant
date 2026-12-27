@@ -80,12 +80,13 @@ impl Renderer {
         window: &Arc<Window>,
         controller: &mut Controller,
     ) -> RenderOutcome {
+        self.asset.reset_changed();
         self.surface.maybe_reconfigure(gpu, controller.settings());
 
         let repaint_after = self.ui.run(gpu, window, |ui| {
             controller.ui(
                 ui,
-                gpu,    //new line
+                gpu, //new line
                 &mut self.asset,
                 window.scale_factor() as f32,
                 self.surface
