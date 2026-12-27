@@ -6,7 +6,11 @@ use itertools::Itertools;
 use crate::{
     asset::{
         volume_fraction::VolumeFractionBuffer,
-        volume_mask::{VolumeMaskBuffer, VolumeMaskSettings},
+        volume_mask::{
+            MaskCalculationRole,
+            VolumeMaskBuffer,
+            VolumeMaskSettings,
+        },
     },
     controller::components::UIComponents,
     util::{ResponseExtentions, Tracked},
@@ -17,6 +21,7 @@ pub struct MasksWidget {
     changed: bool,
     selected_volume_id: Option<u64>,
     create_requested: Option<usize>,
+    delete_requested: Option<usize>,
 }
 
 impl Tracked for MasksWidget {
@@ -32,6 +37,10 @@ impl MasksWidget {
 
     pub fn take_create_requested(&mut self) -> Option<usize> {
         self.create_requested.take()
+    }
+
+    pub fn take_delete_requested(&mut self) -> Option<usize> {
+        self.delete_requested.take()
     }
 
     pub fn show(
@@ -81,7 +90,8 @@ impl MasksWidget {
 
         let mut masks = masks
             .iter_mut()
-            .filter(|mask| mask.settings().name != "None")
+            .enumerate()
+            .filter(|(_, mask)| mask.settings().name != "None")
             .collect_vec();
 
         if masks.is_empty() {
@@ -93,16 +103,17 @@ impl MasksWidget {
 
         let open = masks
             .iter()
-            .map(|mask| ui.is_new(&mask.settings().name))
+            .map(|(_, mask)| ui.is_new(&mask.settings().name))
             .collect_vec();
 
-        for (mask, open) in zip(masks.iter_mut(), open) {
+        for ((index, mask), open) in zip(masks.iter_mut(), open) {
+            let is_resection = mask.is_resection();
             let settings = mask.settings_mut();
 
             ui.frame(|ui| {
                 let title = settings.name.clone();
                 let response = ui.collapse(title, open, |ui| {
-                    self.show_mask(ui, settings);
+                    self.show_mask(ui, settings, is_resection);
                 });
 
                 ui.inline(&response, |ui| {
@@ -110,6 +121,9 @@ impl MasksWidget {
                         self.track();
                     }
                     ui.toggle_inverted(&mut settings.inverted).track(self);
+                    if ui.delete().track(self).clicked() {
+                        self.delete_requested = Some(*index);
+                    }
                     ui.toggle_visible(&mut settings.visible).track(self);
                 });
             });
@@ -124,7 +138,47 @@ impl MasksWidget {
         self.changed = false;
     }
 
-    fn show_mask(&mut self, ui: &mut Ui, mask: &mut VolumeMaskSettings) {
+    fn show_mask(
+        &mut self,
+        ui: &mut Ui,
+        mask: &mut VolumeMaskSettings,
+        is_resection: bool,
+    ) {
+        if !is_resection {
+            ui.label("Calculation role")
+                .on_hover_text(
+                    "Assign labels used by calculations. Multi-class maps count every non-zero value; make a binary mask for one structure when needed.",
+                );
+            egui::ComboBox::from_id_salt(format!("{}-calculation-role", mask.name))
+                .selected_text(mask.calculation_role.label())
+                .show_ui(ui, |ui| {
+                    for role in [
+                        MaskCalculationRole::Reference,
+                        MaskCalculationRole::Tumor,
+                        MaskCalculationRole::Brain,
+                        MaskCalculationRole::CriticalStructure,
+                    ] {
+                        self.changed |= ui
+                            .selectable_value(
+                                &mut mask.calculation_role,
+                                role,
+                                role.label(),
+                            )
+                            .changed();
+                    }
+                });
+
+            if mask.sdf && mask.calculation_role != MaskCalculationRole::Reference {
+                self.changed |= ui
+                    .checkbox(
+                        &mut mask.sdf_inside_positive,
+                        "Positive SDF values are inside",
+                    )
+                    .on_hover_text("Turn this off when the segmentation interior is encoded by negative SDF values.")
+                    .changed();
+            }
+        }
+
         if !mask.sdf {
             return;
         }

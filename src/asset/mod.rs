@@ -6,6 +6,7 @@ pub mod line;
 pub mod material;
 pub mod noise;
 pub mod radiance;
+pub mod resection_metrics;
 pub mod texture;
 pub mod tractography;
 pub mod volume;
@@ -23,9 +24,13 @@ use volume::PhysicalVolume;
 use crate::{
     asset::{
         colormap::Colormap, crop::CropBuffer, hdri::HdriBuffer, radiance::GaussianRadianceBuffer,
-        volume_fraction::VolumeFractionBuffer, volume_mask::VolumeMaskBuffer,
+        resection_metrics::ResectionMetrics, volume_fraction::VolumeFractionBuffer,
+        volume_mask::VolumeMaskBuffer,
     },
-    controller::{settings::RenderMode, Controller},
+    controller::{
+        settings::{RenderMode, Settings},
+        Controller,
+    },
     file::FileStage,
     gpu::Gpu,
 };
@@ -42,6 +47,7 @@ pub struct Asset {
     pub line: Option<LineBuffer>,
     pub volumes: Vec<VolumeFractionBuffer>,
     pub masks: Vec<VolumeMaskBuffer>,
+    pub resection_metrics: ResectionMetrics,
     // The single shared medium: volume density in the sampled textures (marched
     // by the volume renderer), plus a `line_extinction` side texture the line
     // deposit fills. Allocated whenever a volume OR a line is loaded.
@@ -78,6 +84,7 @@ impl Asset {
             crop: CropBuffer::new(gpu),
             hdri: HdriBuffer::new(gpu),
             masks: vec![VolumeMaskBuffer::none(gpu)],
+            resection_metrics: ResectionMetrics::new(gpu),
 
             line: None,
             volumes: Vec::new(),
@@ -150,6 +157,31 @@ impl Asset {
         true
     }
 
+    pub fn delete_mask(&mut self, index: usize, settings: &mut Settings) -> bool {
+        if index == 0
+            || index >= self.masks.len()
+            || self.masks[index].settings().name == "None"
+        {
+            return false;
+        }
+
+        self.masks.remove(index);
+
+        for volume in &mut self.volumes {
+            let assigned = &mut volume.settings_mut().mask;
+            if *assigned == index {
+                *assigned = 0;
+                settings.erase_brush = false;
+            } else if *assigned > index {
+                *assigned -= 1;
+            }
+        }
+
+        self.resection_metrics.clear();
+        self.changed = true;
+        true
+    }
+
 
 
     pub fn update(&mut self, gpu: &Gpu, controller: &mut Controller) {
@@ -197,30 +229,6 @@ impl Asset {
                     self.masks.push(VolumeMaskBuffer::new(gpu, volume));
                     loaded_mask = true;
                 } else {
-                    let base_name = format!("Resection Mask - {}", volume.name());
-                    let mut name = base_name.clone();
-                    let mut suffix = 2;
-                    while self
-                        .masks
-                        .iter()
-                        .any(|mask| mask.settings().name == name)
-                    {
-                        name = format!("{base_name} ({suffix})");
-                        suffix += 1;
-                    }
-
-                    let mask_size = wgpu::Extent3d {
-                        width: volume.size().x,
-                        height: volume.size().y,
-                        depth_or_array_layers: volume.size().z,
-                    };
-                    self.masks.push(VolumeMaskBuffer::new_resection_mask(
-                        gpu,
-                        mask_size,
-                        volume.transform(),
-                        name,
-                    ));
-
                     self.volumes
                         .push(VolumeFractionBuffer::new(gpu, volume, &self.colormap));
                     loaded_volume = true;
@@ -288,7 +296,7 @@ impl Asset {
             // and tumour segmentation immutable.
             if let Some(mask_index) = controller.volumes().erase_mask_index(&self.volumes) {
                 if let Some(mask) = self.masks.get_mut(mask_index) {
-                    if mask.settings().name != "None" {
+                    if mask.is_resection() {
                         if let Some(hit) = mask.ray_hit(origin, direction) {
                             self.changed |= mask.erase_sphere(
                                 gpu,
@@ -317,6 +325,19 @@ impl Asset {
         }
         for mask in &mut self.masks {
             mask.update_settings(gpu);
+        }
+
+        if !controller.brush_dragging() {
+            for (mask_index, mask) in self.masks.iter().enumerate() {
+                if mask.is_resection() {
+                    self.changed |= self.resection_metrics.update(
+                        gpu,
+                        mask_index,
+                        mask,
+                        &self.masks,
+                    );
+                }
+            }
         }
 
         // Rebuild the tractography acceleration structure when the voxel
