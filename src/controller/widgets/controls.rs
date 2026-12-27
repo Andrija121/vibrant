@@ -1,10 +1,6 @@
-use egui::{ComboBox, Grid, Slider, Ui};
+use egui::{Grid, Ui};
 
-use crate::{
-    asset::volume_fraction::VolumeFractionBuffer,
-    asset::volume_mask::VolumeMaskBuffer,
-    controller::{components::UIComponents, icons, settings::Settings},
-};
+use crate::controller::{components::UIComponents, icons};
 
 pub struct ControlsWidget {}
 
@@ -19,78 +15,7 @@ impl ControlsWidget {
         Self {}
     }
 
-    pub fn show(
-        &self,
-        ui: &mut Ui,
-        settings: &mut Settings,
-        masks: &[VolumeMaskBuffer],
-        volumes: &[VolumeFractionBuffer],
-    ) {
-        let erase_open = ui.is_new("Controls.EraseBrush");
-        ui.collapse(
-            format!("{} Erase Brush", icons::regular::ERASER),
-            erase_open,
-            |ui| {
-                ui.checkbox(&mut settings.erase_brush, "Enabled")
-                    .on_hover_text(
-                        "Enable the erase brush to remove tissue in the 3D view. \
-                         (Ctrl + Caps Lock to toggle)",
-                    );
-
-                ui.horizontal(|ui| {
-                    ui.label("Erase target");
-                    let selected_text = masks
-                        .get(settings.erase_mask)
-                        .map_or("None", |mask| mask.settings().name.as_str());
-                    ComboBox::from_id_salt("EraseMaskTarget")
-                        .selected_text(selected_text)
-                        .show_ui(ui, |ui| {
-                            for (index, mask) in masks.iter().enumerate() {
-                                let assigned = mask.settings().name == "None"
-                                    || volumes
-                                        .iter()
-                                        .any(|volume| volume.settings().mask == index);
-                                ui.add_enabled_ui(assigned, |ui| {
-                                    ui.selectable_value(
-                                        &mut settings.erase_mask,
-                                        index,
-                                        mask.settings().name.clone(),
-                                    );
-                                });
-                            }
-                        })
-                        .response
-                        .on_hover_text(
-                            "Choose any loaded mask edited by the erase brush. This is \
-                             independent of the mask assigned to each volume.",
-                        );
-                });
-
-                // TODO(BRUSH-RADIUS-001): This is a prototype pixel-based
-                // radius. Convert it to 1-20 mm using NIfTI voxel spacing or
-                // the volume transform in the final resection-mask build.
-                ui.add_enabled(
-                    settings.erase_brush,
-                    Slider::new(&mut settings.brush_radius, 0.01..=100.0)
-                        .text("Brush radius")
-                        .suffix(" px"),
-                );
-                ui.add_enabled(
-                    settings.erase_brush,
-                    egui::Checkbox::new(
-                        &mut settings.show_brush_center_dot,
-                        "Show center dot",
-                    ),
-                );
-
-                let erase_actions = [
-                    ("Toggle", "Ctrl + Caps Lock"),
-                    ("Erase", "Left Mouse Button"),
-                ];
-                Self::actions_grid(ui, "ControlsEraseGrid", &erase_actions);
-            },
-        );
-
+    pub fn show(&self, ui: &mut Ui) {
         let camera_actions = [
             ("Rotate", "Left Mouse Button"),
             ("Pan", "Right Mouse Button"),
@@ -99,6 +24,7 @@ impl ControlsWidget {
         ];
 
         let light_actions = [("Rotate", "Shift + Left Mouse Button")];
+        let brush_actions = [("Toggle brush", "Ctrl + Shift")];
 
         let camera_open = ui.is_new("Controls.Camera");
         ui.collapse(
@@ -111,6 +37,13 @@ impl ControlsWidget {
         ui.collapse(format!("{} Light", icons::regular::SUN), light_open, |ui| {
             Self::actions_grid(ui, "ControlsLightGrid", &light_actions)
         });
+
+        let brush_open = ui.is_new("Controls.Brush");
+        ui.collapse(
+            format!("{} Brush", icons::regular::ERASER),
+            brush_open,
+            |ui| Self::actions_grid(ui, "ControlsBrushGrid", &brush_actions),
+        );
     }
 
     fn actions_grid(ui: &mut Ui, id: &str, actions: &[(&str, &str)]) {
