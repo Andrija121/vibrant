@@ -261,11 +261,10 @@ fn vibrant_event(event: WindowEvent) -> Option<Event> {
                 KeyEvent {
                     physical_key: PhysicalKey::Code(code),
                     state: ElementState::Pressed,
-                    repeat,
                     ..
                 },
             is_synthetic: _,
-        } if !repeat => keycode(code).map(Event::KeyPressed),
+        } => keycode(code).map(Event::KeyPressed),
         WindowEvent::KeyboardInput {
             event:
                 KeyEvent {
@@ -284,8 +283,6 @@ fn keycode(code: KeyCode) -> Option<Key> {
         KeyCode::ShiftLeft => Some(Key::Shift),
         KeyCode::ShiftRight => Some(Key::Shift),
         KeyCode::Backspace => Some(Key::Backspace),
-        KeyCode::CapsLock => Some(Key::CapsLock),
-        KeyCode::ControlLeft | KeyCode::ControlRight => Some(Key::Control),
         KeyCode::NumpadBackspace => Some(Key::Backspace),
         _ => None,
     }
