@@ -57,6 +57,10 @@ impl<T: Copy + 'static> Readback<T> {
         self.value.get()
     }
 
+    pub fn is_pending(&self) -> bool {
+        self.pending.get()
+    }
+
     /// Starts a new readback if none is already in flight.
     ///
     /// `task` may still be running when this returns (always true on web,
