@@ -6,7 +6,6 @@ pub mod line;
 pub mod material;
 pub mod noise;
 pub mod radiance;
-pub mod resection_metrics;
 pub mod texture;
 pub mod tractography;
 pub mod volume;
@@ -19,20 +18,17 @@ use environment::Environment;
 use glam::{Mat4, UVec3};
 use line::LineBuffer;
 use tractography::Tractography;
-use volume::PhysicalVolume;
+use volume::{PhysicalVolume, SLOTS};
 
 use crate::{
     asset::{
         colormap::Colormap, crop::CropBuffer, hdri::HdriBuffer, radiance::GaussianRadianceBuffer,
-        resection_metrics::ResectionMetrics, volume_fraction::VolumeFractionBuffer,
-        volume_mask::VolumeMaskBuffer,
+        volume_fraction::VolumeFractionBuffer, volume_mask::VolumeMaskBuffer,
     },
     controller::{settings::RenderMode, Controller},
     file::FileStage,
     gpu::Gpu,
 };
-
-use wgpu::Extent3d; // add mask to application
 
 pub struct Asset {
     pub colormap: Colormap,
@@ -44,10 +40,9 @@ pub struct Asset {
     pub line: Option<LineBuffer>,
     pub volumes: Vec<VolumeFractionBuffer>,
     pub masks: Vec<VolumeMaskBuffer>,
-    pub resection_metrics: ResectionMetrics,
-    // The single shared medium: volume density in the sampled textures (marched
-    // by the volume renderer), plus a `line_extinction` side texture the line
-    // deposit fills. Allocated whenever a volume OR a line is loaded.
+    // The single shared medium: transfer-function tables + baked extinction
+    // for the cascades, plus a `line_extinction` side texture the line deposit
+    // fills. Allocated whenever a volume OR a line is loaded.
     pub physical_volume: Option<PhysicalVolume>,
     // Primary cascade. Combined: occlusion = volume + lines, sampled by both
     // renderers. Overlay: occlusion = volume only, sampled by the volume renderer.
@@ -81,7 +76,6 @@ impl Asset {
             crop: CropBuffer::new(gpu),
             hdri: HdriBuffer::new(gpu),
             masks: vec![VolumeMaskBuffer::none(gpu)],
-            resection_metrics: ResectionMetrics::new(gpu),
 
             line: None,
             volumes: Vec::new(),
@@ -96,79 +90,9 @@ impl Asset {
         }
     }
 
-    // new fn
-    //adding mask to application
-    pub fn create_empty_mask(&mut self, gpu: &Gpu, target_volume: Option<usize>) -> bool {
-        let Some(volume_index) = target_volume.or_else(|| {
-            self.volumes
-                .iter()
-                .enumerate()
-                .max_by_key(|(_, volume)| volume.size().element_product())
-                .map(|(index, _)| index)
-        }) else {
-            // Cannot create a correctly sized mask without a brain volume.
-            return false;
-        };
-
-        let Some(volume) = self.volumes.get(volume_index) else {
-            return false;
-        };
-
-        let volume_size = volume.size();
-        if volume_size.min_element() == 0 {
-            return false;
-        }
-
-        let size = Extent3d {
-            width: volume_size.x,
-            height: volume_size.y,
-            depth_or_array_layers: volume_size.z,
-        };
-        let transform = volume.transform();
-        let base_name = volume.settings().name.clone();
-
-        let mut index = 1;
-        let name = loop {
-            let candidate = format!("{base_name} mask {index}");
-            if !self
-                .masks
-                .iter()
-                .any(|mask| mask.settings().name == candidate)
-            {
-                break candidate;
-            }
-            index += 1;
-        };
-
-        // Create and add the empty mask.
-        let mask = VolumeMaskBuffer::empty(gpu, size, transform, name);
-        self.masks.push(mask);
-
-        // Notify the application that the assets have changed.
-        self.changed = true;
-
-        true
-    }
-
-    pub fn delete_mask(&mut self, index: usize) -> bool {
-        if index == 0 || index >= self.masks.len() || self.masks[index].settings().name == "None" {
-            return false;
-        }
-
-        let removed = self.masks.remove(index);
-        let removed_id = removed.settings().id;
-        for volume in &mut self.volumes {
-            if volume.settings().paired_mask_id == Some(removed_id) {
-                volume.settings_mut().paired_mask_id = None;
-            }
-        }
-
-        self.resection_metrics.clear();
-        self.changed = true;
-        true
-    }
-
     pub fn update(&mut self, gpu: &Gpu, controller: &mut Controller) {
+        self.changed = false;
+
         let had_pending = FileStage::has_pending();
 
         FileStage::on_lines(|lines| {
@@ -266,82 +190,11 @@ impl Asset {
         });
         self.tractography.update(gpu, controller, mm_per_voxel);
 
-        if controller.settings().erase_brush && controller.brush_dragging() {
-            let (origin, direction) = controller.brush_ray();
-            let settings = controller.settings();
-            let radius = settings.brush_radius;
-            let sensitivity = settings.brush_sensitivity;
-
-            // TODO: PROTOTYPE — CPU voxel traversal and CPU->GPU write_texture.
-            // Replace this block with a WGSL compute dispatch.
-            if let Some(volume_index) = controller.volumes().brush_volume_index(&self.volumes) {
-                if let Some(volume) = self.volumes.get_mut(volume_index) {
-                    let paired_mask_id = volume.settings().paired_mask_id;
-                    let resection_mask = volume.resection_mask_mut();
-                    if let Some(hit) = resection_mask.ray_hit(origin, direction) {
-                        let mut changed = resection_mask.erase_sphere(
-                            gpu,
-                            hit,
-                            radius,
-                            sensitivity,
-                            controller.brush_drag_started(),
-                        );
-                        if let Some(mask_id) = paired_mask_id {
-                            if let Some(mask) = self
-                                .masks
-                                .iter_mut()
-                                .find(|mask| mask.settings().id == mask_id)
-                            {
-                                changed |= mask.erase_sphere(
-                                    gpu,
-                                    hit,
-                                    radius,
-                                    sensitivity,
-                                    controller.brush_drag_started(),
-                                );
-                            }
-                        }
-                        self.changed |= changed;
-                    }
-                }
-            }
-        }
-
-        if !controller.settings().erase_brush || !controller.brush_dragging() {
-            for volume in &mut self.volumes {
-                volume.resection_mask_mut().finish_stroke();
-            }
-            for mask in &mut self.masks {
-                mask.finish_stroke();
-            }
-        }
-
         if let Some(line) = &self.line {
             line.update_settings(gpu);
         }
         for volume in &self.volumes {
             volume.update_settings(gpu);
-        }
-        for mask in &mut self.masks {
-            mask.update_settings(gpu);
-        }
-
-        let target_ids = self
-            .volumes
-            .iter()
-            .map(|volume| volume.settings().id)
-            .collect::<Vec<_>>();
-        self.resection_metrics.retain_targets(&target_ids);
-
-        if !controller.brush_dragging() {
-            for volume in &self.volumes {
-                self.changed |= self.resection_metrics.update(
-                    gpu,
-                    volume.settings().id,
-                    volume.resection_mask(),
-                    &self.masks,
-                );
-            }
         }
 
         // Rebuild the tractography acceleration structure when the voxel
@@ -472,7 +325,12 @@ impl Asset {
         self.changed
     }
 
-    pub fn reset_changed(&mut self) {
-        self.changed = false;
+    /// The fractions the volume is classified from, at most [`SLOTS`].
+    pub fn visible_volumes(&self) -> Vec<&VolumeFractionBuffer> {
+        self.volumes
+            .iter()
+            .filter(|volume| volume.settings().visible)
+            .take(SLOTS)
+            .collect()
     }
 }

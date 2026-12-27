@@ -101,14 +101,6 @@ pub struct Settings {
     /// Ray traced: Fresnel at the mirror direction for the whole lobe, as the
     /// cascade, instead of per microfacet.
     pub mirror_fresnel: bool,
-    /// erase brush
-    pub erase_brush: bool,
-    /// Erase brush radius in millimetres.
-    pub brush_radius: f32,
-    /// Percent of a mask voxel's value removed the first time it is hit in a stroke.
-    pub brush_sensitivity: f32,
-    /// Show a fixed center dot at the exact brush position.
-    pub show_brush_center_dot: bool,
 }
 
 impl Settings {
@@ -153,10 +145,6 @@ impl Settings {
             noise: Noise::Blue,
             ray_traced: false,
             mirror_fresnel: false,
-            erase_brush: false,
-            brush_radius: 2.0,
-            brush_sensitivity: 100.0,
-            show_brush_center_dot: true,
         }
     }
 }

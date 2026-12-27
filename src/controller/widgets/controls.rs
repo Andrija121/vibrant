@@ -24,7 +24,6 @@ impl ControlsWidget {
         ];
 
         let light_actions = [("Rotate", "Shift + Left Mouse Button")];
-        let brush_actions = [("Toggle brush", "Ctrl + Shift")];
 
         let camera_open = ui.is_new("Controls.Camera");
         ui.collapse(
@@ -37,13 +36,6 @@ impl ControlsWidget {
         ui.collapse(format!("{} Light", icons::regular::SUN), light_open, |ui| {
             Self::actions_grid(ui, "ControlsLightGrid", &light_actions)
         });
-
-        let brush_open = ui.is_new("Controls.Brush");
-        ui.collapse(
-            format!("{} Brush", icons::regular::ERASER),
-            brush_open,
-            |ui| Self::actions_grid(ui, "ControlsBrushGrid", &brush_actions),
-        );
     }
 
     fn actions_grid(ui: &mut Ui, id: &str, actions: &[(&str, &str)]) {
