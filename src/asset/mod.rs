@@ -291,21 +291,17 @@ impl Asset {
             let sensitivity = settings.brush_sensitivity;
 
             // TODO: PROTOTYPE — CPU voxel traversal and CPU->GPU write_texture.
-            // Replace this block with a WGSL compute dispatch operating on a
-            // dedicated resection mask texture. Keep the uploaded clinical data
-            // and tumour segmentation immutable.
+            // Replace this block with a WGSL compute dispatch.
             if let Some(mask_index) = controller.volumes().erase_mask_index(&self.volumes) {
                 if let Some(mask) = self.masks.get_mut(mask_index) {
-                    if mask.is_resection() {
-                        if let Some(hit) = mask.ray_hit(origin, direction) {
-                            self.changed |= mask.erase_sphere(
-                                gpu,
-                                hit,
-                                radius,
-                                sensitivity,
-                                controller.brush_drag_started(),
-                            );
-                        }
+                    if let Some(hit) = mask.ray_hit(origin, direction) {
+                        self.changed |= mask.erase_sphere(
+                            gpu,
+                            hit,
+                            radius,
+                            sensitivity,
+                            controller.brush_drag_started(),
+                        );
                     }
                 }
             }

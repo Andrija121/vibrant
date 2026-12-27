@@ -22,9 +22,7 @@ use crate::{
 pub struct VolumesWidget {
     transfer: TransferFunctionEditor,
     changed: bool,
-    // TODO(BRUSH-TARGET-001): The active volume determines the mask edited by
-    // the erase brush. Replace this UI selection with an explicit resection
-    // mask selection when the dedicated GPU resection texture is introduced.
+    // The active volume's assigned mask is edited by the erase brush.
     selected_volume: Option<u64>,
 }
 
@@ -105,17 +103,17 @@ impl VolumesWidget {
 
                     ui.inline(&response, |ui| {
                         let is_erase_target = self.selected_volume == Some(volume.id);
-                        let has_resection_mask = masks
+                        let has_mask = masks
                             .get(volume.mask)
-                            .is_some_and(|mask| mask.is_resection());
-                        ui.add_enabled_ui(volume.visible && has_resection_mask, |ui| {
+                            .is_some_and(|mask| mask.settings().name != "None");
+                        ui.add_enabled_ui(volume.visible && has_mask, |ui| {
                             let brush_selected = settings.erase_brush && is_erase_target;
                             if ui
                                 .selectable_label(brush_selected, icons::regular::ERASER)
                                 .on_hover_text(if brush_selected {
                                     "Disable the brush (Ctrl+Shift)"
                                 } else {
-                                    "Select this volume's editable resection mask and enable the brush (Ctrl+Shift)"
+                                    "Select this volume's mask and enable the brush (Ctrl+Shift)"
                                 })
                                 .clicked()
                             {
@@ -201,7 +199,7 @@ impl VolumesWidget {
             && self.selected_volume == Some(volume_id)
             && !masks
                 .get(volume.mask)
-                .is_some_and(|mask| mask.is_resection())
+                .is_some_and(|mask| mask.settings().name != "None")
         {
             settings.erase_brush = false;
         }
